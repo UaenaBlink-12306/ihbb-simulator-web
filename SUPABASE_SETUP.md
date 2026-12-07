@@ -633,5 +633,7 @@ GRANT EXECUTE ON FUNCTION get_leaderboard_class(UUID) TO authenticated;
 ## 6. Next Steps
 1. Run all SQL above in Supabase SQL Editor, then apply [`migrations/20260810023453_security_report_remediation.sql`](./migrations/20260810023453_security_report_remediation.sql). The app relies on its verified-write RPCs and private Realtime policies.
 2. If the student Leaderboard tab shows "Failed to load leaderboard rankings.", apply [`migrations/20260825_leaderboard_repair.sql`](./migrations/20260825_leaderboard_repair.sql) — it restores the two ranking RPCs and their `authenticated` EXECUTE grants in one transaction and is safe to re-run.
-3. Ensure `config.js` has your correct URL and Anon Key.
-4. Deploy to Vercel via GitHub push.
+3. Before deploying the practice and review update, apply the [teacher grading override](migrations/20261008023327_teacher_grading_override.sql), then the [homework review migration](migrations/202612070001_homework_review.sql). The new workflow uses the existing server-side Supabase service role to verify answer keys and save rulings.
+4. Apply the [grading health migration](migrations/20261207000001_grading_health.sql) to enable the seven-day failure and latency report in the admin console. It records timing, mode, source and a failure code.
+5. Ensure `config.js` has your correct URL and Anon Key.
+6. Deploy to Vercel via GitHub push.

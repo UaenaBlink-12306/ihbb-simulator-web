@@ -245,3 +245,26 @@ test('typing phase focuses the visible, enabled answer synchronously on every qu
     assert.equal(context.App.phase, 'typing');
   }
 });
+
+test('Study presents a readable clue and never starts the competition submission timer', () => {
+  const app = read('app.js');
+  const start = app.indexOf('function startTypingPhase(sec) {');
+  const end = app.indexOf('\n}', start) + 2;
+  const elements = new Map();
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, { style: {}, focus() { this.focused = true; } });
+    return elements.get(id);
+  };
+  const ctx = {
+    $: get, App: { answerMode: 'study', _cdIv: 42 }, Settings: {},
+    unlockPracticeAfterGrade() {}, setPracticeButtons() {}, schedulePracticeViewportFit() {},
+    clearInterval(id) { assert.equal(id, 42); },
+    setInterval() { assert.fail('Study must wait for the student to submit'); }
+  };
+  vm.runInNewContext(app.slice(start, end) + '\nstartTypingPhase(0);', ctx);
+  assert.equal(ctx.App.phase, 'typing');
+  assert.equal(ctx.App._cdIv, null);
+  assert.equal(get('countdown').textContent, '');
+  assert.equal(get('study-clue').focused, true);
+  assert.equal(get('user-answer').disabled, false);
+});

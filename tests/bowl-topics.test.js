@@ -110,3 +110,17 @@ test('native Asia Word packets expose their original complete topic order', () =
   assert.match(questions[0].answer, /steel/i);
   assert.match(questions[1].answer, /Pittsburgh/);
 });
+
+test('mixed drills sample distinct questions across the full bank and carry packet context', () => {
+  const items = Array.from({ length: 80 }, (_, n) => ({ id: String(n), question: 'Who held office?' }));
+  const group = { id: 'g', topic: 'France', prompt: 'Concerning French cabinets, name the...', questionIds: ['79'] };
+  const bank = { items, bowlThirdQuarterGroups: [group] };
+  const mixed = topics.mixedQuestions(bank, 10, () => 0.999999);
+  assert.equal(mixed.length, 10);
+  assert.equal(new Set(mixed.map(item => item.id)).size, 10);
+  assert.equal(mixed.at(-1).id, '79');
+  assert.equal(mixed.at(-1).question, topics.spokenQuestion(group, items.at(-1).question));
+  assert.equal(items.at(-1).question, 'Who held office?');
+  assert.equal(topics.mixedQuestions(bank, 100).length, 80);
+  assert.deepEqual(topics.mixedQuestions({}, 10), []);
+});

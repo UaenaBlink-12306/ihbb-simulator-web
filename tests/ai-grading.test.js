@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const { parseAnswer, judgeAnswer } = require('../lib/answer-judge');
+const judgeCases = require('./answer-judge-cases.json');
 const { requestGrade } = require('../lib/client-security');
 const { requestDeepSeekJson } = require('../api/_deepseek');
 const { authenticateRequest } = require('../api/_security');
@@ -180,13 +182,18 @@ test('temporary session lookup failures preserve saved sign-in; invalid refresh 
 test('grade handler labels provider fallbacks and preserves a locked coaching verdict', async () => {
   let providerCalls = 0;
   const sandbox = { module: { exports: {} }, process: { env: { DEEPSEEK_API_KEY: 'fixture-only' } }, console: { warn() {} },
-    require: name => name === './_security' ? { requireAiAccess: async () => ({ user: { id: 'fixture-user' } }) }
+    require: name => name === '../lib/answer-judge' ? { parseAnswer, judgeAnswer } : name === './_security' ? { requireAiAccess: async () => ({ user: { id: 'fixture-user' } }) }
       : { requestDeepSeekJson: async () => { providerCalls++; throw Object.assign(new Error('unavailable'), { code: 'PROVIDER_TIMEOUT' }); } } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../api/grade.js'), 'utf8'), sandbox);
   let output;
   const response = { status(code) { assert.equal(code, 200); return this; }, json(value) { output = value; } };
   await sandbox.module.exports({ method: 'POST', body: answer }, response);
   assert.equal(output.correct, true);
+  assert.equal(output.source, 'local');
+  assert.equal(providerCalls, 0);
+  await sandbox.module.exports({ method: 'POST', body: { ...answer, user_answer: 'Temujin' } }, response);
+  assert.equal(output.status, 'pending');
+  assert.equal(output.correct, null);
   assert.equal(output.source, 'fallback');
   assert.equal(output.fallback_code, 'PROVIDER_TIMEOUT');
   await sandbox.module.exports({ method: 'POST', body: { ...answer, coach_enabled: true, coach_only: true, correct: false, reason: 'Prior AI verdict' } }, response);
@@ -195,4 +202,18 @@ test('grade handler labels provider fallbacks and preserves a locked coaching ve
   assert.equal(output.source, 'fallback');
   assert.ok(output.coach);
   assert.equal(providerCalls, 2);
+});
+
+test('browser, hosted grader and standalone package share the official answer-line policy', () => {
+  const standalone = require('../standalone-practice-hub/answer-judge');
+  assert.equal(fs.readFileSync(path.join(__dirname, '../lib/answer-judge.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '../standalone-practice-hub/answer-judge.js'), 'utf8'));
+  for (const c of judgeCases) {
+    const key = parseAnswer(c.answer, c.givenAliases);
+    if (c.canonical) assert.equal(key.answer, c.canonical);
+    if (c.aliases) assert.deepEqual(key.aliases, c.aliases);
+    if (c.rules) assert.deepEqual(key.instructions, c.rules);
+    assert.equal(judgeAnswer(c.typed, c.answer, c.givenAliases).correct, c.correct, c.typed);
+    assert.equal(standalone.judgeAnswer(c.typed, key.answer, key.aliases, key.instructions).correct, c.correct);
+  }
 });

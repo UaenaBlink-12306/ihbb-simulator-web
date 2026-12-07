@@ -29,6 +29,8 @@ IHBB Simulator Web is designed to feel like real competition practice while stay
 - Data prep: `build_db.py`
 - Instructions: `GEMINI.md` (Project-specific mandates)
 
+After updating `questions.json`, run `python scripts/build_startup_bank.py` and commit the refreshed `questions-start.json`. Its version identifies which full question bank the browser should cache.
+
 ## Minimal Local Run (Optional)
 This repo is primarily intended to be used via the Vercel deployment, but you can also run it locally:
 
@@ -60,6 +62,8 @@ Then open `http://127.0.0.1:5057`.
 - **复盘系统**：历史记录与错题 SRS。
 - **题库管理**：支持导入/导出与题集管理。
 - **数据构建能力**：可将原始文本处理为 `questions.json`。
+
+更新 `questions.json` 后，请运行 `python scripts/build_startup_bank.py` 并提交更新后的 `questions-start.json`。浏览器使用其中的版本号更新题库缓存。
 
 ## 极简本地运行（可选）
 如果你想在本地运行：

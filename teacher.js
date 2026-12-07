@@ -648,6 +648,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const meta = Array.isArray(session.meta) ? session.meta[i] : null;
                 const region = normalizeAnalyticsRegion(meta?.category || '');
                 const era = normalizeAnalyticsEra(meta?.era || '');
+                if (results[i] == null) continue;
                 const isCorrect = !!results[i];
                 const buzzValue = Number((Array.isArray(session.buzz) ? session.buzz : [])[i]);
                 addDimStat(regionAgg, region, isCorrect, buzzValue);
@@ -1213,6 +1214,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         submission: submission ? {
                             correct: toNum(submission.correct),
                             total: submissionTotal,
+                            pending_count: toNum(submission.pending_count), review_count: toNum(submission.review_count),
                             submittedAt: submission.submitted_at || submission.created_at || '',
                             score
                         } : null
@@ -2174,7 +2176,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     ? sb.from('profiles').select('id, display_name, avatar_id').in('id', studentIds).abortSignal(teacherDataAbortSignal())
                     : Promise.resolve({ data: [] }),
                 assignmentIds.length
-                    ? sb.from('assignment_submissions').select('assignment_id, student_id, correct, total, submitted_at').in('assignment_id', assignmentIds).eq('verified', true).abortSignal(teacherDataAbortSignal())
+                    ? sb.from('assignment_submissions').select('assignment_id, student_id, correct, total, submitted_at, pending_count, review_count').in('assignment_id', assignmentIds).eq('verified', true).abortSignal(teacherDataAbortSignal())
                     : Promise.resolve({ data: [] }),
                 studentIds.length
                     ? readTeacherSessionHistory(studentIds)
@@ -3196,12 +3198,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         if (!allStudentIds.length) { showModal('Submissions', '<p class="muted">No students in this class.</p>'); return; }
 
-        const html = allStudentIds.map(sid => {
+        const html = allStudentIds.slice().sort((a, b) => (subMap[b]?.review_count || 0) - (subMap[a]?.review_count || 0)).map(sid => {
             const sub = subMap[sid];
             const student = profileMap[sid] || { name: 'Unnamed', avatarId: normalizeAvatarId('') };
             const item = {
                 assignmentId: assignId, title: assign.title, dueDate: assign.due_date || '',
-                submission: sub ? { correct: sub.correct, total: sub.total, submittedAt: sub.submitted_at } : null
+                submission: sub ? { correct: sub.correct, total: sub.total, pending_count: sub.pending_count, review_count: sub.review_count, submittedAt: sub.submitted_at } : null
             };
             return teacherResultView.homeworkHtml(item, sid, student.name, userAvatarHtml(student.avatarId, student.name));
         }).join('');

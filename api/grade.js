@@ -1,3 +1,4 @@
+const { parseAnswer, judgeAnswer } = require('../lib/answer-judge');
 const { requireAiAccess } = require('./_security');
 const { requestDeepSeekJson } = require('./_deepseek');
 
@@ -9,11 +10,18 @@ module.exports = async function handler(req, res) {
   const access = await requireAiAccess(req, res, { endpoint: 'grade', limit: 180, maxBodyBytes: 65536 });
   if (!access) return;
 
+  if (req.body?.assignment_id && !req.body?.coach_enabled) {
+    return require('./_homework-grade').gradeAssignment(req, res, access, gradePayload);
+  }
+  return gradePayload(req, res, access);
+};
+
+async function gradePayload(req, res, access) {
   try {
     const payload = req.body || {};
     const question = String(payload.question || '');
-    const expected = String(payload.expected ?? payload.expected_answer ?? '');
-    const aliases = Array.isArray(payload.aliases) ? payload.aliases : [];
+    const key = parseAnswer(payload.expected ?? payload.expected_answer, payload.aliases, payload.instructions);
+    const { answer: expected, aliases, instructions } = key;
     const userAnswer = String(payload.user_answer ?? payload.answer ?? '');
     const strict = !!payload.strict;
     const coachEnabled = !!payload.coach_enabled;
@@ -30,68 +38,6 @@ module.exports = async function handler(req, res) {
         .replace(/[^a-z0-9]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
-    }
-
-    function normalizeCompact(str) {
-      return String(str || '')
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '');
-    }
-
-    function basicMatch(userAns, expectedAnswer, acceptedAliases = []) {
-      const user = normalizeCompact(userAns);
-      if (!user) return false;
-      if (user === normalizeCompact(expectedAnswer)) return true;
-      for (const alias of acceptedAliases) {
-        if (user === normalizeCompact(alias)) return true;
-      }
-      return false;
-    }
-
-    function levenshtein(a, b) {
-      const left = String(a || '');
-      const right = String(b || '');
-      if (!left.length) return right.length;
-      if (!right.length) return left.length;
-
-      const prev = new Array(right.length + 1);
-      const curr = new Array(right.length + 1);
-      for (let j = 0; j <= right.length; j += 1) prev[j] = j;
-
-      for (let i = 1; i <= left.length; i += 1) {
-        curr[0] = i;
-        for (let j = 1; j <= right.length; j += 1) {
-          const cost = left[i - 1] === right[j - 1] ? 0 : 1;
-          curr[j] = Math.min(
-            prev[j] + 1,
-            curr[j - 1] + 1,
-            prev[j - 1] + cost
-          );
-        }
-        for (let j = 0; j <= right.length; j += 1) prev[j] = curr[j];
-      }
-
-      return prev[right.length];
-    }
-
-    function lenientMatch(userAns, expectedAnswer, acceptedAliases = []) {
-      const user = normalizeCompact(userAns);
-      if (!user) return false;
-
-      const candidates = [expectedAnswer, ...(acceptedAliases || [])]
-        .map(normalizeCompact)
-        .filter(Boolean);
-      for (const candidate of candidates) {
-        if (user === candidate) return true;
-        const maxLen = Math.max(user.length, candidate.length);
-        const distance = levenshtein(user, candidate);
-        const similarity = maxLen ? 1 - (distance / maxLen) : 0;
-        if ((maxLen <= 8 && distance <= 1) || (maxLen <= 18 && distance <= 2) || similarity >= 0.88) {
-          return true;
-        }
-      }
-      return false;
     }
 
     function guessTopic(q) {
@@ -322,15 +268,24 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    const fallbackCorrect = lenientMatch(userAnswer, expected, aliases);
-    const noKeyReason = 'DeepSeek API key not set, using lenient match.';
-
+    const local = judgeAnswer(userAnswer, expected, aliases, instructions);
+    if (!coachOnly && local.correct !== null && (!coachEnabled || local.correct)) return res.status(200).json(local);
+    const fallbackCorrect = local.correct;
+    if (coachOnly && suppliedCorrect === null && fallbackCorrect === null) {
+      return res.status(200).json({ ...local, coach: null });
+    }
+    function fallbackResult() {
+      if (coachOnly && suppliedCorrect !== null) {
+        const reason = suppliedReason || 'Previously graded.';
+        return { correct: suppliedCorrect, reason, ...fallbackMeta(),
+          coach: suppliedCorrect ? null : buildFallbackCoach(suppliedCorrect, reason) };
+      }
+      if (local.correct !== null) return { ...local, coach: coachEnabled && !local.correct ? buildFallbackCoach(false, local.reason) : null };
+      return { ...local, reason: 'Grader unavailable. This answer needs review.', ...fallbackMeta(), coach: null };
+    }
     if (!process.env.DEEPSEEK_API_KEY) {
-      const lockedCorrect = (coachOnly && suppliedCorrect !== null) ? suppliedCorrect : fallbackCorrect;
-      const lockedReason = coachOnly ? (suppliedReason || noKeyReason) : noKeyReason;
-      const output = { correct: lockedCorrect, reason: lockedReason, source: 'fallback', fallback_code: 'PROVIDER_NOT_CONFIGURED' };
-      if (coachEnabled) output.coach = lockedCorrect ? null : buildFallbackCoach(lockedCorrect, lockedReason);
-      return res.status(200).json(output);
+      providerFailure = 'PROVIDER_NOT_CONFIGURED';
+      return res.status(200).json(fallbackResult());
     }
 
     if (!coachEnabled) {
@@ -338,27 +293,22 @@ module.exports = async function handler(req, res) {
         {
           role: 'system',
           content: [
-            'You are an IHBB short-answer grader.',
-            'Be lenient on spelling and minor phonetic variations when the intended answer is clear.',
-            'If the student answer is understandable and the phonics line up with the expected answer, mark it correct instead of penalizing small spelling mistakes.',
-            'Return only JSON: {"correct":boolean,"reason":string}.'
+            'You are an IHBB short-answer grader. Follow the official moderator instructions. Different rulers, regnal numbers and dates refer to different answers.',
+            'In strict mode require an official form or alias. Otherwise allow clear phonetic and spelling variants.',
+'Return only JSON: {"correct":boolean,"reason":string}.'
           ].join(' ')
         },
         {
           role: 'user',
-          content: JSON.stringify({ question, expected, aliases, user_answer: userAnswer, strict })
+          content: JSON.stringify({ question, expected, aliases, instructions, user_answer: userAnswer, strict })
         }
       ];
       const result = await callDeepSeek(messages, 220);
       if (!result || typeof result.correct !== 'boolean') {
-        return res.status(200).json({ correct: fallbackCorrect, reason: 'AI grading unavailable; used local answer matching.', ...fallbackMeta() });
+        return res.status(200).json(fallbackResult());
       }
-      let correct = !!result.correct;
-      let reason = String(result.reason || '');
-      if (!correct && /(spell|typo|phon|pronoun|misspell|capital)/i.test(reason) && lenientMatch(userAnswer, expected, aliases)) {
-        correct = true;
-        reason = 'Accepted with lenient spelling matching.';
-      }
+      const correct = result.correct;
+      const reason = String(result.reason || '');
       return res.status(200).json({
         correct,
         reason,
@@ -404,7 +354,7 @@ module.exports = async function handler(req, res) {
             question,
             expected_answer: expected,
             user_answer: userAnswer,
-            aliases,
+            aliases, instructions,
             is_correct: lockedCorrect,
             reason: lockedReason,
             category: String(meta.category || meta.region || ''),
@@ -459,7 +409,7 @@ module.exports = async function handler(req, res) {
         content: JSON.stringify({
           question,
           expected_answer: expected,
-          aliases,
+          aliases, instructions,
           user_answer: userAnswer,
           category: String(meta.category || meta.region || ''),
           strict,
@@ -471,12 +421,7 @@ module.exports = async function handler(req, res) {
 
     const graded = await callDeepSeek(coachMessages, 900);
     if (!graded || typeof graded.correct !== 'boolean') {
-      return res.status(200).json({
-        correct: fallbackCorrect,
-        reason: 'AI grading unavailable; used local answer matching.',
-        ...fallbackMeta(),
-        coach: fallbackCorrect ? null : buildFallbackCoach(fallbackCorrect, 'Could not parse DeepSeek response, used fallback coach.')
-      });
+      return res.status(200).json(fallbackResult());
     }
 
     const correct = !!graded.correct;
@@ -490,4 +435,4 @@ module.exports = async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message || 'Internal error' });
   }
-};
+}

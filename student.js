@@ -11,6 +11,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!profile || profile.role !== 'student') { window.location.replace('index.html'); return; }
     if (guard) guard.remove();
 
+    const assignmentLink = document.getElementById('dashboard-assignment-action');
+    const checkpoint = window.AssignmentProgress?.list(uid)[0];
+    if (checkpoint && assignmentLink) {
+        assignmentLink.textContent = 'Continue assignment';
+        assignmentLink.title = checkpoint.title;
+        assignmentLink.href = 'index.html?drill=1&assignment=' + encodeURIComponent(checkpoint.id);
+    }
+
     const scopedStorageKey = (baseKey) => `${baseKey}_${uid}`;
     const KEY_SESS = scopedStorageKey('ihbb_v2_sessions');
     const KEY_COACH_LOCAL = scopedStorageKey('ihbb_v2_coach_attempts');
@@ -81,21 +89,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     let setVisibilityFilter = 'my';
     let myClasses = []; // Populated via currentMemberships in loadClasses
 
-    try {
-        const resp = await fetch('questions.json');
-        const json = await resp.json();
-        allQuestions = (Array.isArray(json) ? json : (json.items || json.questions || json.sets?.[0]?.items || []))
-            .filter(q => q && q.question && q.answer)
-            .map((q, index) => ({
-                ...q,
-                meta: {
-                    ...(q.meta && typeof q.meta === 'object' ? q.meta : {}),
-                    source: q.meta?.source || q.source || 'original',
-                    bank_key: q.meta?.bank_key || `${String(q.id || q.question_id || 'row').trim() || 'row'}:${index}`
-                }
-            }));
-    } catch (e) {
-        console.error('Failed to load question bank:', e);
+    let bankLoad = null;
+    function loadDashboardQuestionBank() {
+        if (allQuestions.length) return Promise.resolve(true);
+        if (bankLoad) return bankLoad;
+        bankLoad = (async () => {
+            const resp = await fetch('questions.json');
+            if (!resp.ok) throw new Error('Question bank unavailable.');
+            const json = await resp.json();
+            allQuestions = (Array.isArray(json) ? json : (json.items || json.questions || json.sets?.[0]?.items || []))
+                .filter(q => q && q.question && q.answer)
+                .map((q, index) => ({
+                    ...q,
+                    meta: {
+                        ...(q.meta && typeof q.meta === 'object' ? q.meta : {}),
+                        source: q.meta?.source || q.source || 'original',
+                        bank_key: q.meta?.bank_key || `${String(q.id || q.question_id || 'row').trim() || 'row'}:${index}`
+                    }
+                }));
+            return true;
+        })().catch(error => {
+            console.warn('Could not load the question bank', error);
+            return false;
+        }).finally(() => { bankLoad = null; });
+        return bankLoad;
     }
     const normalizeAvatarId = (value) => {
         if (typeof avatarCatalog.normalizeAvatarId === 'function') return avatarCatalog.normalizeAvatarId(value);
@@ -722,17 +739,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // ========== WALKTHROUGH CHECK ==========
-    const walkthroughKey = scopedStorageKey('ihbb_v2_walkthrough_seen');
     const walkthruModal = document.getElementById('walkthrough-modal');
     const btnCloseWalkthru = document.getElementById('btn-close-walkthrough');
     const btnOpenWalkthru = document.getElementById('btn-walkthrough');
 
     if (walkthruModal && btnCloseWalkthru && btnOpenWalkthru) {
-        if (!localStorage.getItem(walkthroughKey)) {
-            walkthruModal.classList.remove('hidden');
-            localStorage.setItem(walkthroughKey, '1');
-        }
-        
         btnOpenWalkthru.addEventListener('click', (e) => {
             e.preventDefault();
             walkthruModal.classList.remove('hidden');
@@ -925,6 +936,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 tools.push({ tabName, label, groupLabel, keywords });
             });
         });
+        document.querySelectorAll('.hero-actions a.hub-nav-button, .hero-actions a[href*="view=library"]').forEach(link => {
+            const label = link.textContent.trim();
+            const keywords = link.matches('.hub-nav-button') ? 'practice mixed start drill' : 'question library browse read review answers';
+            tools.push({ href: link.href, label, groupLabel: 'Practice Hub', keywords });
+        });
         extraTools.forEach(tool => {
             const tabName = String(tool?.tabName || '').trim();
             if (!tabName || seen.has(tabName) || !document.getElementById('tab-' + tabName)) return;
@@ -984,6 +1000,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function chooseDashboardSwitcherTool(state, tool) {
         if (!tool) return;
+        if (tool.href) { window.location.assign(tool.href); return; }
         activateDashboardTab(tool.tabName);
         state.input.value = '';
         closeDashboardSwitcher(state);
@@ -1301,8 +1318,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         const sessions = safeReadJson(KEY_SESS, []);
         const recentSessions = Array.isArray(sessions) ? sessions.slice(0, 5) : [];
         const lastSession = recentSessions[0] || null;
-        const recentAccuracy = recentSessions.length
-            ? Math.round(recentSessions.reduce((sum, session) => sum + Number(session?.acc || 0), 0) / recentSessions.length)
+        const scoredSessions = recentSessions.filter(session => session?.total !== 0);
+        const recentAccuracy = scoredSessions.length
+            ? Math.round(scoredSessions.reduce((sum, session) => sum + Number(session?.acc || 0), 0) / scoredSessions.length)
             : 0;
         const daysSinceLastSession = Number(lastSession?.ts || 0)
             ? Math.max(0, Math.floor((Date.now() - Number(lastSession.ts)) / DAY_MS))
@@ -2639,6 +2657,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // ========== CONTEXT-AWARE COACH PREVIEW ==========
     window.IHBBCoachPreview?.mount({
         sb, uid,
+        prepareData: loadDashboardQuestionBank,
         getData: () => ({
             profile, bank: allQuestions, classes: currentMemberships,
             assignments: latestStudentAssignments, submissions: latestStudentSubmissions,
@@ -3670,7 +3689,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             ? raw.items.map(item => String(item || '').trim()).filter(Boolean)
             : [];
         const results = Array.isArray(raw?.results)
-            ? raw.results.slice(0, items.length).map(value => value === true || value === 'true' || value === 1 || value === '1')
+            ? raw.results.slice(0, items.length).map(value => value == null ? null : value === true || value === 'true' || value === 1 || value === '1')
             : [];
         if (!items.length || !results.length) return null;
         const correctFromResults = results.filter(Boolean).length;
@@ -3750,8 +3769,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!session.items.every((id) => questionIds.has(String(id || '').trim()))) continue;
 
             const missedIds = session.items
-                .map((id, index) => ({ id: String(id || '').trim(), correct: !!session.results[index] }))
-                .filter(row => row.id && !row.correct)
+                .map((id, index) => ({ id: String(id || '').trim(), correct: session.results[index] }))
+                .filter(row => row.id && row.correct === false)
                 .map(row => row.id);
             if (missedIds.length !== expectedMissed) continue;
 
@@ -3823,7 +3842,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const rows = Array.isArray(assignments) ? assignments : [];
         const needed = rows.filter((assignment) => {
             const submission = submissions?.[assignment?.id];
-            if (!submission) return false;
+            if (!submission || AssignmentProgress.officialAttempts(submission).length) return false;
             const missedCount = Math.max(0, (Number(submission.total) || 0) - (Number(submission.correct) || 0));
             if (missedCount <= 0) return false;
             const retry = readAssignmentRetrySummary(assignment.id);
@@ -3865,6 +3884,75 @@ document.addEventListener('DOMContentLoaded', async () => {
         return recoveredCount;
     }
 
+    function reconcileHomeworkResult(submission) {
+        const rows = AssignmentProgress.officialAttempts(submission);
+        if (!rows.length) return;
+        const key = assignmentResultStorageKey(submission.assignment_id);
+        const previous = safeReadJson(key, {}) || {};
+        const misses = rows.filter(row => row.correct === false);
+        const missedIds = misses.map(row => row.question_id);
+        const missedItems = misses.map(row => normalizePracticeQuestion({
+            question_id: row.question_id, question_text: row.question_text, answer_text: row.expected_answer, aliases: row.aliases
+        })).filter(Boolean);
+        const resolved = new Set(rows.filter(row => row.correct !== false).map(row => row.client_attempt_id));
+        const srs = safeReadJson(KEY_WRONG, {}) || {};
+        let srsChanged = false;
+        for (const row of rows) {
+            const record = srs[row.question_id];
+            if (record?.homework_attempt_id && resolved.has(record.homework_attempt_id)) {
+                delete srs[row.question_id]; srsChanged = true;
+            }
+        }
+        try {
+            if (srsChanged) localStorage.setItem(KEY_WRONG, JSON.stringify(srs));
+            for (const coachKey of [KEY_COACH_LOCAL, scopedStorageKey('ihbb_v2_coach_pending')]) {
+                const coach = safeReadJson(coachKey, []);
+                if (!Array.isArray(coach)) continue;
+                const remaining = coach.filter(record => !resolved.has(record.client_attempt_id));
+                if (remaining.length !== coach.length) localStorage.setItem(coachKey, JSON.stringify(remaining));
+            }
+            const history = safeReadJson(KEY_SESS, []);
+            let historyChanged = false;
+            for (const session of Array.isArray(history) ? history : []) {
+                if (AssignmentProgress.applyOfficialResults(session, submission, rows)) historyChanged = true;
+            }
+            if (historyChanged) localStorage.setItem(KEY_SESS, JSON.stringify(history));
+            localStorage.setItem(key, JSON.stringify({ ...previous, assignmentId: submission.assignment_id,
+                total: submission.total, correct: submission.correct, missedIds, missedItems, missedCount: missedIds.length,
+                savedAt: submission.submitted_at, recoverySource: 'official homework review' }));
+        } catch (error) { console.warn('Could not cache official homework results', error); }
+    }
+
+    function homeworkAnswerReview(submission) {
+        const rows = AssignmentProgress.officialAttempts(submission);
+        if (!rows.length) return '';
+        return `<details class="homework-answer-review"><summary>Review answers (${rows.length})</summary>${rows.map((row, index) => {
+            const label = row.correct === null ? 'Pending review' : row.correct ? 'Correct' : 'Incorrect';
+            const note = row.reviewed ? 'Teacher ruling' : row.review_requested && row.correct !== null ? 'Teacher review requested' : row.reason;
+            return `<article><strong>${index + 1}. ${esc(label)}</strong><p>${esc(row.question_text)}</p>
+                <p>Your answer: ${esc(row.answer || 'No answer')}<br>Accepted answer: ${esc(row.expected_answer)}</p><p class="muted">${esc(note || '')}</p>
+                ${!row.reviewed && !row.review_requested && row.correct === false ? `<button class="btn ghost" type="button" data-homework-appeal="${esc(submission.assignment_id)}" data-question="${esc(row.question_id)}">Request teacher review</button>` : ''}</article>`;
+        }).join('')}</details>`;
+    }
+
+    document.getElementById('student-assignments-completed')?.addEventListener('click', async event => {
+        const button = event.target.closest('[data-homework-appeal]');
+        if (!button || button.disabled) return;
+        button.disabled = true;
+        try {
+            const { data, error } = await sb.rpc('request_assignment_review', {
+                p_assignment_id: button.dataset.homeworkAppeal, p_question_id: button.dataset.question
+            });
+            if (error) throw error;
+            latestStudentSubmissions[button.dataset.homeworkAppeal] = data;
+            button.textContent = 'Teacher review requested';
+            showAlert('Your answer was sent to your teacher.', 'success');
+        } catch (error) {
+            button.disabled = false;
+            showAlert('Could not request a review. Your answer is still saved.', 'error');
+        }
+    });
+
     async function loadAssignments() {
         try {
             const memberships = await fetchStudentMemberships({ includeClassDetails: false });
@@ -3902,13 +3990,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const submissionsResult = await sb
                 .from('assignment_submissions')
-                .select('assignment_id, correct, total, submitted_at')
+                .select('assignment_id, correct, total, submitted_at, pending_count, review_count, attempts, grading_overrides')
                 .eq('student_id', uid);
             if (submissionsResult.error) throw submissionsResult.error;
 
             const subMap = {};
             (submissionsResult.data || []).forEach((submission) => {
                 subMap[submission.assignment_id] = submission;
+                reconcileHomeworkResult(submission);
             });
 
             await backfillAssignmentRemediationSummaries(assignmentsResult.data || [], subMap);
@@ -4011,7 +4100,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const due = a.due_date ? new Date(a.due_date).toLocaleDateString() : 'No deadline';
                 const cls = a.classes?.name || '';
                 const sub = safeSubMap[a.id];
-                const pct = sub.total ? Math.round(sub.correct / sub.total * 100) : 0;
+                const pct = sub.total ? Math.round(sub.correct / sub.total * 100) : null;
+                const reviews = Number(sub.review_count) || 0;
                 const retry = readAssignmentRetrySummary(a.id);
                 const missedCount = retry?.missedIds?.length || retry?.missedItems?.length || Math.max(0, (Number(sub.total) || 0) - (Number(sub.correct) || 0));
                 const hasRecoveredDetails = !!(retry?.missedIds?.length || retry?.missedItems?.length);
@@ -4025,10 +4115,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return `<div class="list-item">
                     <div class="item-copy">
                         <span class="item-title">${esc(a.title)}</span>
-                        <span class="item-meta">${esc(cls)} · Due: ${due} · Original score stays ${sub.correct}/${sub.total}${esc(recoveredNote)}</span>
+                        <span class="item-meta">${esc(cls)} · Due: ${due} · ${reviews ? esc(`${reviews} awaiting teacher review`) : 'Grading complete'}${esc(recoveredNote)}</span>
+                        ${homeworkAnswerReview(sub)}
                     </div>
-                    <span class="status-pill done">Completed</span>
-                    <span class="item-score ${pct >= 50 ? 'good' : 'bad'}">${sub.correct}/${sub.total} (${pct}%)</span>
+                    <span class="status-pill done">Submitted</span>
+                    <span class="item-score ${pct === null ? '' : pct >= 50 ? 'good' : 'bad'}">${pct === null ? 'Awaiting grade' : `${sub.correct}/${sub.total} (${pct}%)`}</span>
                     <div class="item-actions">
                         <button class="btn pri" type="button" data-student-start-assignment="${esc(a.id)}" data-student-start-title="${esc(a.title)}" data-student-start-mode="missed" ${missedDisabled}>Redo missed${missedCount > 0 ? ` (${missedCount})` : ''}</button>
                         <button class="btn ghost" type="button" data-assignment-remediation="1" data-assignment-id="${esc(a.id)}" data-title="${esc(a.title)}" ${remediationDisabled}>Remediation pack</button>
@@ -4773,6 +4864,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const fromSession = Array.isArray(s.meta) ? s.meta[i] : null;
                 const category = normalizeRegion(fromSession?.category || '');
                 const era = normalizeEra(fromSession?.era || '');
+                if (results[i] == null) continue;
                 const isCorrect = !!results[i];
                 const buzzValue = Number(buzz[i]);
                 addDimStat(regionAgg, category, isCorrect, buzzValue);
@@ -6145,10 +6237,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // ========== SET BUILDER ==========
-    function setupBuilder() {
+    async function setupBuilder() {
         renderBuilderFilters();
-        renderQuestionBank();
         updatePreview();
+        const list = document.getElementById('bank-list');
+        const pick = document.getElementById('btn-bank-random-pick');
+        if (pick) pick.disabled = true;
+        if (list) list.textContent = 'Loading question bank…';
+        const ready = await loadDashboardQuestionBank();
+        if (pick) pick.disabled = !ready;
+        if (ready) renderQuestionBank();
+        else if (list) {
+            list.textContent = 'Could not load questions. ';
+            const retry = document.createElement('button');
+            retry.type = 'button'; retry.className = 'btn ghost'; retry.textContent = 'Retry';
+            retry.onclick = setupBuilder; list.append(retry);
+        }
     }
 
     function renderBuilderFilters() {

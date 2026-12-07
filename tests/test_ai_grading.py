@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
@@ -13,6 +15,24 @@ def completion(value):
 
 
 class GradingRecoveryTests(unittest.TestCase):
+    @patch.object(server, 'DEEPSEEK_API_KEY', '')
+    def test_official_answer_lines_and_pending_rulings(self):
+        cases = json.loads(Path(__file__).with_name('answer-judge-cases.json').read_text())
+        for case in cases:
+            with self.subTest(answer=case['typed']):
+                result = server.grade_with_deepseek({'expected': case['answer'], 'aliases': case.get('givenAliases'),
+                                                     'user_answer': case['typed']})
+                self.assertIs(result['correct'], case['correct'])
+                if case['correct'] is None:
+                    self.assertEqual(result['status'], 'pending')
+                answer, aliases, instructions = server.parse_answer(case['answer'], case.get('givenAliases'))
+                if 'canonical' in case:
+                    self.assertEqual(answer, case['canonical'])
+                if 'aliases' in case:
+                    self.assertEqual(aliases, case['aliases'])
+                if 'rules' in case:
+                    self.assertEqual(instructions, case['rules'])
+
     @patch.object(server.time, 'sleep')
     @patch.object(server.requests, 'post')
     def test_transient_connection_failure_recovers(self, post, sleep):

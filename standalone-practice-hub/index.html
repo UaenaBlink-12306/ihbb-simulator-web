@@ -152,8 +152,8 @@
 <dialog id="settings-dialog">
     <div class="dialog-body">
         <h2>AI Grading Settings</h2>
-        <p class="muted">Answers are always checked locally first (lenient spelling match). If a DeepSeek key is
-            available, AI grading gives a smarter verdict on borderline answers. When running via the bundled
+        <p class="muted">Official answers and accepted alternatives are checked instantly. DeepSeek can judge other wording.
+            If it is unavailable, you can review the answer yourself. When running via the bundled
             <code>server.js</code>, the key is read from the <code>DEEPSEEK_API_KEY</code> environment variable —
             no need to paste it here.</p>
         <label class="field-label">DeepSeek API key (browser-stored, optional)
@@ -173,6 +173,7 @@
 <footer class="foot muted">Standalone Practice Hub • upload any question JSON and drill • AI grading optional</footer>
 
 <script src="config.js"></script>
+<script src="answer-judge.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

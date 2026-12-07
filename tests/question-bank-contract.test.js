@@ -66,3 +66,24 @@ test('the built-in bank still loads automatically and large libraries are pagina
   assert.match(index, /id="lib-page-prev"/);
   assert.match(index, /id="lib-page-next"/);
 });
+
+test('the versioned quick-start download contains playable mixed questions from this bank', () => {
+  const crypto = require('node:crypto');
+  const source = fs.readFileSync(path.join(ROOT, 'questions.json'));
+  const bank = JSON.parse(source);
+  const starterPath = path.join(ROOT, 'questions-start.json');
+  const starter = loadJson('questions-start.json');
+  assert.equal(starter.version, crypto.createHash('sha256').update(source).digest('hex').slice(0, 16),
+    'regenerate with python scripts/build_startup_bank.py after a bank update');
+  assert.ok(fs.statSync(starterPath).size < 120_000);
+  assert.equal(starter.id, bank.id);
+  assert.equal(starter.total, bank.items.length);
+  assert.ok(starter.items.length >= 10);
+  assert.deepEqual(new Set(starter.items.map(item => item.meta.category)), new Set(bank.categories));
+  const byId = new Map(bank.items.map(item => [item.id, item]));
+  const packetClues = new Set(bank.bowlThirdQuarterGroups.flatMap(group => group.questionIds));
+  starter.items.forEach(item => {
+    assert.deepEqual(item, byId.get(item.id));
+    assert.equal(packetClues.has(item.id), false, 'standalone drills use self-contained question text');
+  });
+});

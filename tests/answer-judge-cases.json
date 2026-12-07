@@ -1,0 +1,14 @@
+[
+  {"answer":"Karl Dönitz (be lenient on pronunciation)","typed":"Karl Dönitz","correct":true,"canonical":"Karl Dönitz"},
+  {"answer":"Karl Dönitz (be lenient on pronunciation)","typed":"Karl Donitz","correct":true},
+  {"answer":"Napoleon III (accept Louis-‐Napoleon Bonaparte; do not prompt on Napoleon alone)","typed":"Louis-Napoleon Bonaparte","correct":true,"canonical":"Napoleon III","aliases":["Louis-‐Napoleon Bonaparte"],"rules":["do not prompt on Napoleon alone"]},
+  {"answer":"Napoleon III","givenAliases":["Louis-‐Napoleon Bonaparte; do not prompt on Napoleon alone"],"typed":"Louis-Napoleon Bonaparte","correct":true,"rules":["do not prompt on Napoleon alone"]},
+  {"answer":"Napoleon III","typed":"Napoleon II","correct":false},
+  {"answer":"Napoleon III (do not prompt on Napoleon alone)","typed":"Napoleon","correct":null},
+  {"answer":"Athens [accept Athenai or Athinai; prompt on Greece]","typed":"Athinai","correct":true},
+  {"answer":"My Lai massacre (accept Son My massacre before mentioned)","typed":"Son My massacre","correct":null,"aliases":[],"rules":["accept Son My massacre before mentioned"]},
+  {"answer":"Qing","typed":"Ming","correct":null},
+  {"answer":"秦朝","typed":"清朝","correct":null},
+  {"answer":"秦朝","typed":"秦朝","correct":true},
+  {"answer":"Rome","typed":"IDK","correct":false}
+]

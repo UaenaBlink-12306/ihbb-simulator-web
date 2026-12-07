@@ -8,7 +8,7 @@ first, then optionally with DeepSeek AI.
 
 **Option A — static only (no AI grading server):**
 open `index.html` in a browser, or serve the folder with any static server.
-Grading falls back to local lenient matching; optionally paste a DeepSeek key
+Official answers and aliases are graded locally; optionally paste a DeepSeek key
 in the ⚙ Settings dialog for AI grading from the browser.
 
 **Option B — with DeepSeek as an environment variable (recommended):**
@@ -57,10 +57,10 @@ All of these work (field aliases `q`/`prompt`/`text`, `a`/`correct`/`solution` a
 
 ## Grading pipeline
 
-1. Local match: exact (normalized) → alias match → lenient spelling (Levenshtein).
-2. Only if local match fails and a key exists: DeepSeek chat completions
+1. Check the official answer and unconditional alternatives. Preserve moderator directions separately.
+2. Send unresolved wording to DeepSeek chat completions
    (`response_format: json_object`, temperature 0), returning `{correct, reason}`.
-3. If DeepSeek flags only a spelling issue, lenient matching can still accept it (unless Strict mode).
+3. During an outage, unresolved answers remain pending and are excluded from accuracy until you decide the ruling.
 
 You can also override the verdict with the ✓/✗ self-grade buttons after each reveal.
 

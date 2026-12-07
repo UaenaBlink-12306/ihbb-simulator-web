@@ -172,6 +172,37 @@ document.addEventListener('DOMContentLoaded', () => {
     `).join('');
   }
 
+  function renderGraderHealth() {
+    const el = $('admin-grading-health');
+    const table = state.data?.database?.tables?.find(item => item.name === 'grading_health_week');
+    if (!el) return;
+    if (!table?.rows?.length) {
+      el.textContent = table ? 'No grading checks have been reported this week.' : 'Grading metrics unavailable. Check the grading health migration and database connection.';
+      return;
+    }
+    const groups = new Map();
+    const names = { practice: 'Solo practice', homework: 'Homework', livebee: 'Live Bee' };
+    for (const row of table.rows) {
+      const label = (names[row.mode] || row.mode) + (row.operation === 'coaching' ? ' · Coaching' : '');
+      const group = groups.get(label) || { checks: 0, affected: 0, elapsed: 0, causes: new Map() };
+      const n = Number(row.checks) || 0;
+      group.checks += n;
+      group.elapsed += Number(row.elapsed_ms) || 0;
+      if (row.source === 'failure' || row.source === 'fallback') {
+        group.affected += n;
+        const reason = row.code || 'Unspecified';
+        group.causes.set(reason, (group.causes.get(reason) || 0) + n);
+      }
+      groups.set(label, group);
+    }
+    el.innerHTML = [...groups].map(([label, group]) => {
+      const share = Math.round(100 * group.affected / group.checks);
+      const seconds = (group.elapsed / group.checks / 1000).toFixed(1);
+      const causes = [...group.causes].sort((a, b) => b[1] - a[1]).map(([code, n]) => esc(code) + ' (' + n + ')').join(', ');
+      return '<p><strong>' + esc(label) + '</strong><br>' + group.checks + ' checks · ' + share + '% failed or used fallback · ' + seconds + 's average' + (causes ? '<br>' + causes : '') + '</p>';
+    }).join('');
+  }
+
   function renderGenerated() {
     const list = $('admin-generated-list');
     if (!list) return;
@@ -644,6 +675,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!state.authenticated) return;
     renderConfigBanner();
     renderSummary();
+    renderGraderHealth();
     renderGenerated();
     renderFeedbackInbox();
     renderFeedbackArchive();

@@ -6,8 +6,12 @@ const SHOW = (id) => {
   if (typeof updateSetupMobileDock === 'function') updateSetupMobileDock();
 };
 const navSet = (which) => {
-  document.querySelectorAll('.nav a').forEach(a => a.classList.remove('active'));
-  const el = $(which); if (el) el.classList.add('active');
+  document.querySelectorAll('.nav a').forEach(link => {
+    const active = link.id === which;
+    link.classList.toggle('active', active);
+    if (active) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
 };
 let practiceViewportFitRaf = 0;
 function alignPracticeNavIntoView() {
@@ -201,7 +205,7 @@ const GeneratedQuestionsSync = {
 
 /********************* Global State *********************/
 const Settings = {
-  voice: null, rate: 1.0, strict: false,
+  voice: null, rate: 1.0, strict: false, answerMode: 'study',
   autoAdvance: false, autoAdvanceDelay: 1,
   cueTicks: true, cueBeep: true, haptics: true, captions: false
 };
@@ -223,7 +227,7 @@ const ASSISTANT_RESPONSE_DETAILS = new Set(['compact', 'detailed']);
 
 const App = {
   pool: [], order: [], i: 0, correct: 0, startTs: 0,
-  sessionBuzzTimes: [], resultsCorrect: [], submittedAnswers: [],
+  sessionBuzzTimes: [], resultsCorrect: [], submittedAnswers: [], attemptDetails: [],
   curItem: null, phase: 'idle', // idle|reading|countdown|answering|done
   size: 10, mode: 'random', filters: { cat: '', cats: [], era: '', eras: [], src: '' },
   lastLines: [], readingAbort: false, buzzStart: 0, buzzAt: null,
@@ -887,25 +891,20 @@ function collectLibraryRemediationItems(extraItems = []) {
   return uniqueRemediationItems([...(Array.isArray(extraItems) ? extraItems : []), ...all]);
 }
 
+function sessionQuestions(record, onlyMissed) {
+  const byId = libraryItemsById();
+  const notebook = getSRS();
+  return IHBBSessionReview.selectQuestions(record, onlyMissed, id => {
+    if (byId.has(id)) return byId.get(id);
+    const rec = notebook[id];
+    if (!rec?.q || !rec.answer) return null;
+    return { id, question: rec.q, answer: rec.answer, aliases: rec.aliases || [],
+      meta: { category: rec.category || '', era: rec.era || '', source: rec.source || '' } };
+  });
+}
+
 function sessionMissedItems(record) {
-  if (!record || !Array.isArray(record.items) || !Array.isArray(record.results)) return [];
-  const setItems = collectLibraryRemediationItems();
-  const byId = new Map(setItems.map(item => [String(item.id || '').trim(), item]));
-  const wrongById = new Map(wrongRecords().map(({ id, rec, item }) => {
-    const normalized = normalizeRemediationItem(item || {
-      id,
-      question: rec?.q || '',
-      answer: rec?.answer || '',
-      aliases: rec?.aliases || [],
-      meta: { category: rec?.category || '', era: rec?.era || '', source: rec?.source || '' }
-    });
-    return [String(id || '').trim(), normalized];
-  }).filter(([id, item]) => id && item));
-  return record.items
-    .map((id, index) => ({ id: String(id || '').trim(), correct: !!record.results[index] }))
-    .filter(row => row.id && !row.correct)
-    .map(row => byId.get(row.id) || wrongById.get(row.id))
-    .filter(Boolean);
+  return sessionQuestions(record, true);
 }
 
 function resolveRemediationMisses(payload = {}) {
@@ -1614,7 +1613,7 @@ function buildCoachChatPracticeRecommendations(options = {}) {
 function buildCoachChatStudyContext() {
   const sessions = readCoachChatSessions();
   const lastSession = sessions[0] || null;
-  const recentSlice = sessions.slice(0, 5);
+  const recentSlice = sessions.slice(0, 5).filter(session => session?.total !== 0);
   const recentAccuracy = recentSlice.length
     ? Math.round(recentSlice.reduce((sum, session) => sum + Number(session?.acc || 0), 0) / recentSlice.length)
     : 0;
@@ -3266,9 +3265,12 @@ async function performCoachChatAction(action = {}) {
   const focus = resolveCoachChatActionFocus(action);
   switch (actionId) {
     case 'practice_due_now':
-    case 'review_last_misses':
       closeCoachChat({ manual: false });
       reviewMissedNow();
+      return;
+    case 'review_last_misses':
+      closeCoachChat({ manual: false });
+      await retryLatestMisses();
       return;
     case 'open_ai_notebook':
       toast('Open Mistake Notebook from the student dashboard.');
@@ -3638,7 +3640,9 @@ async function applyPendingCoachChatAction() {
     renderWrongBank();
     drawCharts();
     await refreshCoachNotebook(false);
-    if (wrongRecords().length) {
+    if (mode === 'review_last_misses') {
+      await retryLatestMisses();
+    } else if (wrongRecords().length) {
       reviewMissedNow();
     } else {
       toast('Mistake Notebook empty');
@@ -3842,7 +3846,7 @@ function saveAssignmentProgress() {
     title: ActiveAssignmentLaunch.title,
     items: App.order.map(i => App.pool[i]),
     results: App.resultsCorrect.slice(), answers: App.submittedAnswers.slice(0, completed),
-    buzzTimes: App.sessionBuzzTimes.slice(), sessionId: App.sessionId,
+    buzzTimes: App.sessionBuzzTimes.slice(), details: App.attemptDetails.slice(), sessionId: App.sessionId,
     elapsed: Math.max(0, performance.now() - App.startTs),
     draft: completed <= App.i && ['typing', 'grading'].includes(App.phase) ? ($('user-answer')?.value || '') : '',
     typing: completed <= App.i && ['typing', 'grading'].includes(App.phase)
@@ -3856,10 +3860,14 @@ function resumeAssignment(saved) {
   if (App._cdIv) { clearInterval(App._cdIv); App._cdIv = null; }
   App.pool = saved.items; App.order = saved.items.map((_, i) => i);
   App.resultsCorrect = saved.results.slice(); App.submittedAnswers = saved.answers.slice();
+  App.attemptDetails = saved.details || [];
   App.sessionBuzzTimes = saved.buzzTimes || []; App.correct = saved.results.filter(Boolean).length;
   App.i = saved.results.length; App.sessionId = saved.sessionId;
   App.startTs = performance.now() - (saved.elapsed || 0); App.submitBusy = false;
   App.sessionOverrideItems = null; AssignmentSessionActive = true;
+  App.answerMode = 'competition';
+  $('view-practice').dataset.answerMode = App.answerMode;
+  $('study-clue').hidden = true;
   navSet('nav-practice'); SHOW('view-practice'); updateHeader();
   if (App.i >= App.order.length) { finishSession(); return; }
   if (saved.typing) {
@@ -3883,7 +3891,7 @@ function showAssignmentResumePrompt(saved, onContinue) {
   dialog.append(heading, copy, go, later); document.body.append(dialog); dialog.showModal();
 }
 function offerSavedAssignmentFromSetup() {
-  if (ASSIGNMENT_ID || BROWSED_SET_ID) return;
+  if (ASSIGNMENT_ID || BROWSED_SET_ID || URL_PARAMS.has('quick') || URL_PARAMS.has('view') || URL_PARAMS.has('pending')) return;
   const saved = AssignmentProgress.list(StorageScopeUserId)[0];
   if (!saved) return;
   const open = () => { window.location.href = 'index.html?drill=1&assignment=' + encodeURIComponent(saved.id); };
@@ -3895,6 +3903,12 @@ function offerSavedAssignmentFromSetup() {
 window.addEventListener('pagehide', saveAssignmentProgress);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveAssignmentProgress(); });
 $('user-answer')?.addEventListener('input', saveAssignmentProgress);
+$('user-answer')?.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    submitAnswer(false);
+  }
+});
 $('btn-save-assignment')?.addEventListener('click', () => {
   if (App.phase === 'grading') { toast('Please wait for your answer to finish grading.'); return; }
   if (saveAssignmentProgress()) window.location.href = 'student.html?tab=assignments';
@@ -3984,7 +3998,7 @@ const scoreVoice = (v) => {
 };
 
 function populateVoices() {
-  const all = speechSynthesis.getVoices();
+  const all = window.speechSynthesis?.getVoices() || [];
   const eng = englishOnly(all).sort((a, b) => (scoreVoice(b) - scoreVoice(a)) || a.name.localeCompare(b.name));
   const sel = $('voiceSel'); if (!sel) return;
   sel.innerHTML = '';
@@ -3995,10 +4009,10 @@ function populateVoices() {
     Settings.voice = sel.value;
   }
 }
-speechSynthesis.onvoiceschanged = populateVoices;
+if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = populateVoices;
 
 const rate = () => parseFloat(($('rate') && $('rate').value) || '1.0');
-const curVoice = () => speechSynthesis.getVoices().find(v => v.name === ($('voiceSel') && $('voiceSel').value));
+const curVoice = () => window.speechSynthesis?.getVoices().find(v => v.name === ($('voiceSel') && $('voiceSel').value));
 
 let speechRun = 0;
 function renderSpeechCaption(text, complete = false) {
@@ -4020,6 +4034,7 @@ function stopSpeech(clearCaption = false) {
   try { window.speechSynthesis.cancel(); } catch { /* noop */ }
 }
 function speakOnce(text, voice, r = 1.0, pitch = 1.0, maxMs = 45000, captionEvents = null) {
+  if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return Promise.resolve(false);
   try { window.speechSynthesis.cancel(); } catch { }
   try { window.speechSynthesis.resume(); } catch { }
   return new Promise((resolve) => {
@@ -4184,7 +4199,12 @@ function playFeedbackCue(name, opts = {}) {
 
 /********************* Library & Parsing *********************/
 function loadAll() {
-  try { Object.assign(Settings, JSON.parse(localStorage.getItem(KEY_SETTINGS) || '{}')); } catch { }
+  try {
+    const stored = JSON.parse(localStorage.getItem(KEY_SETTINGS));
+    if (stored) Object.assign(Settings, { answerMode: 'competition' }, stored);
+  } catch { }
+  renderPracticeMode();
+  renderLastDrill();
   try { const L = JSON.parse(localStorage.getItem(KEY_LIBRARY) || '{}'); if (L && L.sets) Object.assign(Library, L); } catch { }
   try { Presets = JSON.parse(localStorage.getItem(KEY_PRESETS) || '{}'); } catch { }
 }
@@ -4367,7 +4387,7 @@ function getActiveSet() {
 
 function updateSetMeta() {
   const set = getActiveSet();
-  if (App.filters.bowlTopic && !getSelectedBowlTopic()) App.filters.bowlTopic = '';
+  if (!set?.partialBank && App.filters.bowlTopic && !getSelectedBowlTopic()) App.filters.bowlTopic = '';
   renderBowlTopicPicker();
   const qm = $('qs-meta');
   if (qm) {
@@ -4379,11 +4399,11 @@ function updateSetMeta() {
         : 'No saved mistakes yet. Miss a question in practice and it appears here automatically.';
     } else {
       qm.textContent = set
-        ? `${set.items.length} question${set.items.length === 1 ? '' : 's'} • ${questionSetTypeLabel(set)}`
+        ? `${(set.bankTotal || set.items.length).toLocaleString()} questions • ${set.partialBank ? 'Quick drill ready' : questionSetTypeLabel(set)}`
         : (SavedQuestionSets.loading ? 'Loading your question sets…' : 'Choose a question set to begin.');
     }
   }
-  const lc = $('lib-count'); if (lc) lc.textContent = set ? String(set.items.length) : '0';
+  const lc = $('lib-count'); if (lc) lc.textContent = set ? (set.bankTotal || set.items.length).toLocaleString() : '0';
   const cats = set ? [...new Set(set.items.map(it => it.meta?.category || '').filter(Boolean))] : [];
   const eras = set ? sortEraCodes([...new Set(set.items.map(it => it.meta?.era || '').filter(Boolean))]) : [];
   const lca = $('lib-cats'); if (lca) lca.textContent = cats.length ? String(cats.length) : '—';
@@ -4404,14 +4424,18 @@ function updateSetMeta() {
   }
 
   const lfc = $('lib-filter-cat'); const lfe = $('lib-filter-era');
+  const libraryCategory = lfc?.value;
+  const libraryEra = lfe?.value;
   if (lfc) { lfc.innerHTML = '<option value="">All regions</option>'; for (const c of cats) { const o = document.createElement('option'); o.value = c; o.textContent = c; lfc.appendChild(o); } }
   if (lfe) { lfe.innerHTML = '<option value="">All eras</option>'; for (const e of eras) { const o = document.createElement('option'); o.value = e; o.textContent = getEraName(e); lfe.appendChild(o); } }
 
+  if (libraryCategory && cats.includes(libraryCategory)) lfc.value = libraryCategory;
+  if (libraryEra && eras.includes(libraryEra)) lfe.value = libraryEra;
   updateFilterRow();
   renderCategoryChips(cats);
   renderEraChips(eras);
   updateSetupOverview();
-  if (!BROWSED_SET_ID && !(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) applyPendingCoachGuidedDrill();
+  if (!BROWSED_SET_ID && !URL_PARAMS.has('quick') && !URL_PARAMS.has('view') && !URL_PARAMS.has('retrySession') && !(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) applyPendingCoachGuidedDrill();
 }
 
 function normalizeSavedQuestionSet(row) {
@@ -4921,12 +4945,11 @@ function sanitizeItem(it) {
   if (!Array.isArray(it.aliases)) it.aliases = [];
   it.question = String(it.question || '').replace(/\s+/g, ' ').trim();
   let ans = String(it.answer || '').replace(/\s+/g, ' ').trim();
-  const aliasRe = /\[(?:accept|also|or)\s*([^\]]+)\]|\((?:accept|also|or)\s*([^)]+)\)/ig;
-  let m; while ((m = aliasRe.exec(ans))) { const chunk = (m[1] || m[2] || '').trim(); if (chunk) it.aliases.push(chunk); }
-  ans = ans.replace(aliasRe, '').trim();
   ans = ans.replace(/(\d{4}.*?(Round|Regional|Extra|Packet|Bee|Bowl|Championship).*)$/i, '').trim();
-  ans = ans.replace(/^"|"$/g, '').trim();
-  it.answer = ans;
+  const key = IHBBAnswerJudge.parseAnswer(ans.replace(/^"|"$/g, ''), it.aliases, it.instructions);
+  it.answer = key.answer;
+  it.aliases = key.aliases;
+  if (key.instructions.length) it.instructions = key.instructions;
 }
 function stringVal(v) {
   if (v === null || v === undefined) return '';
@@ -4962,7 +4985,7 @@ function normalizeJsonItem(raw) {
     ...toAliasArray(raw.accepted),
     ...toAliasArray(raw.alts)
   ];
-  const item = { id: stringVal(raw.id) || uid(), question: q, answer: a, aliases, meta: normalizeMeta(raw) };
+  const item = { id: stringVal(raw.id) || uid(), question: q, answer: a, aliases, instructions: raw.instructions, meta: normalizeMeta(raw) };
   sanitizeItem(item);
   item.aliases = Array.from(new Set((item.aliases || []).map(stringVal).filter(Boolean)));
   return item.question && item.answer ? item : null;
@@ -5140,11 +5163,18 @@ function updateFilterRowSafe() { try { updateFilterRow(); } catch { } }
 function applyPreset(p) {
   if (!p) return;
   try {
+    if (p.answerMode) { Settings.answerMode = p.answerMode; renderPracticeMode(); }
+    if (p.setId && (isMistakeNotebookSetId(p.setId) || Library.sets.some(set => set.id === p.setId))) {
+      Library.activeSetId = p.setId;
+      renderLibrarySelectors();
+    }
     Settings.voice = p.voice; const vs = $('voiceSel'); if (vs) vs.value = p.voice;
-    const rr = $('rate'); if (rr) rr.value = p.rate;
+    Settings.rate = p.rate ?? 1;
+    const rr = $('rate'); if (rr) rr.value = Settings.rate;
     Settings.strict = !!p.strict; const sm = $('strictMode'); if (sm) sm.checked = Settings.strict;
     Settings.autoAdvance = !!p.autoAdvance; const aa = $('autoAdvance'); if (aa) aa.checked = Settings.autoAdvance;
-    const aad = $('autoAdvanceDelay'); if (aad) aad.value = p.autoAdvanceDelay || 1;
+    Settings.autoAdvanceDelay = p.autoAdvanceDelay ?? 1;
+    const aad = $('autoAdvanceDelay'); if (aad) aad.value = Settings.autoAdvanceDelay;
     Settings.cueTicks = !!p.cueTicks; const ct = $('cueTicks'); if (ct) ct.checked = Settings.cueTicks;
     Settings.cueBeep = !!p.cueBeep; const cb = $('cueBeep'); if (cb) cb.checked = Settings.cueBeep;
     Settings.haptics = !!p.haptics; const hp = $('haptics'); if (hp) hp.checked = Settings.haptics;
@@ -5206,10 +5236,12 @@ function sampleIndices(n, k) { const idx = shuffle(n); return k === 'all' ? idx 
 function updateHeader() {
   const t = $('drill-total'); if (t) t.textContent = App.order.length || '—';
   const c = $('drill-correct'); if (c) c.textContent = String(App.correct);
-  const acc = App.order.length ? Math.round(App.correct / App.order.length * 100) + '%' : '—';
+  const ruled = App.resultsCorrect.filter(result => typeof result === 'boolean').length;
+  const acc = ruled ? Math.round(App.correct / ruled * 100) + '%' : '—';
   const a = $('drill-acc'); if (a) a.textContent = acc;
-  const p = $('drill-progress'); if (p) p.textContent = `${Math.min(App.i, App.order.length)} / ${App.order.length}`;
-  const bf = $('barfill'); if (bf) bf.style.width = (App.order.length ? (App.i / App.order.length * 100) : 0) + '%';
+  const answered = App.resultsCorrect.length;
+  const p = $('drill-progress'); if (p) p.textContent = `${answered} / ${App.order.length} answered`;
+  const bf = $('barfill'); if (bf) bf.style.width = (App.order.length ? (answered / App.order.length * 100) : 0) + '%';
 }
 function sessionLengthLabel(size, context = {}) {
   const availableCount = Number(context?.availableCount);
@@ -5249,12 +5281,13 @@ function updateSetupOverview() {
   const cats = Array.isArray(App.filters.cats) ? App.filters.cats.filter(Boolean) : [];
   const eras = Array.isArray(App.filters.eras) ? App.filters.eras.filter(Boolean) : [];
   const bowlTopic = getSelectedBowlTopic();
-  const setText = bowlTopic ? `Third quarter: ${bowlTopic.topic} (${bowlTopic.questionIds.length} questions)` : (set ? `${questionSetDisplayName(set)} (${set.items.length} items)` : 'No set loaded');
+  const setText = bowlTopic ? `Third quarter: ${bowlTopic.topic} (${bowlTopic.questionIds.length} questions)` : (set ? `${questionSetDisplayName(set)} (${(set.bankTotal || set.items.length).toLocaleString()} items)` : 'No set loaded');
   const filterDetails = getSetupFilterDetails();
   const filterCats = formatDetailedFilterSelection('Regions', filterDetails.selectedRegions, 'All regions');
   const filterEras = formatDetailedFilterSelection('Eras', filterDetails.selectedEras, 'All eras');
   const filterSrc = formatDetailedFilterSelection('Source', filterDetails.selectedSources, 'All sources');
   const advancedSummary = [
+    Settings.answerMode === 'study' ? 'Untimed study' : 'Timed competition',
     Settings.strict ? 'Strict spelling' : 'Flexible grading',
     Settings.autoAdvance ? `Auto-advance ${Settings.autoAdvanceDelay || 1}s` : 'Manual pacing',
     Settings.haptics ? 'Haptics on' : 'Haptics off',
@@ -5322,7 +5355,7 @@ function updateSetupMobileDock() {
   const dock = $('setup-mobile-dock');
   if (!dock) return;
   const activeViewId = document.querySelector('.view.active')?.id || '';
-  const showDock = shouldRenderMobileRecordLists() && activeViewId === 'view-setup';
+  const showDock = shouldRenderMobileRecordLists() && activeViewId === 'view-setup' && $('drill-customization')?.open;
   dock.hidden = !showDock;
 }
 
@@ -5360,7 +5393,7 @@ function syncWrongIdsAdd(ids) {
   const qids = normalizeQuestionIds(ids);
   if (!qids.length) return;
   queueWrongSync(async (sb, userId) => {
-    const rows = qids.map(question_id => ({ user_id: userId, question_id }));
+    const rows = qids.map(question_id => ({ user_id: userId, question_id, homework_attempt_id: null }));
     const { error } = await sb.from(WRONG_SYNC_TABLE).upsert(rows, { onConflict: 'user_id,question_id' });
     if (error) throw error;
   });
@@ -5399,7 +5432,7 @@ async function initWrongBankSync() {
 
     let remoteIds = normalizeQuestionIds((remoteRows || []).map(r => r.question_id));
     const local = getSRS();
-    const localIds = normalizeQuestionIds(Object.keys(local));
+    const localIds = normalizeQuestionIds(Object.keys(local).filter(id => !local[id].homework_attempt_id));
     const seen = getWrongSyncSeen(userId);
 
     // First successful sync on this device: migrate existing local wrong-bank if cloud is still empty.
@@ -5416,7 +5449,9 @@ async function initWrongBankSync() {
     const remoteSet = new Set(remoteIds);
     let changed = false;
     for (const id of Object.keys(local)) {
-      if (!remoteSet.has(id)) { delete local[id]; changed = true; }
+      const entry = local[id];
+      const awaitingSubmission = entry.homework_attempt_id && AssignmentProgress.read(userId, entry.assignment_id, 'first');
+      if (!remoteSet.has(id) && !awaitingSubmission) { delete local[id]; changed = true; }
     }
     for (const id of remoteIds) {
       if (!local[id]) { local[id] = makeDefaultSRSRecord(); changed = true; }
@@ -5430,7 +5465,7 @@ async function initWrongBankSync() {
     handleWrongSyncError(err);
   }
 }
-function srsAddWrong(item) {
+function srsAddWrong(item, attempt = null) {
   const qid = normalizeQuestionId(item?.id);
   if (!qid) return;
   const s = getSRS(); const now = Date.now();
@@ -5439,13 +5474,26 @@ function srsAddWrong(item) {
     era: String(item?.meta?.era || '').trim(),
     source: String(item?.meta?.source || '').trim()
   };
+  const existing = !!s[qid];
   if (!s[qid]) s[qid] = { box: 1, dueAt: now, lastSeen: now, lapses: 0, answer: item.answer, aliases: item.aliases || [], q: item.question, ...meta };
   else {
     s[qid].box = 1; s[qid].dueAt = now; s[qid].lastSeen = now; s[qid].lapses = (s[qid].lapses || 0) + 1; s[qid].answer = item.answer; s[qid].q = item.question;
     s[qid].category = meta.category; s[qid].era = meta.era; s[qid].source = meta.source;
   }
+  // An independent earlier miss must survive correction of this particular attempt.
+  if (!existing && attempt) {
+    s[qid].client_attempt_id = attempt.client_attempt_id;
+    if (attempt.official) {
+      s[qid].homework_attempt_id = attempt.client_attempt_id;
+      s[qid].assignment_id = attempt.assignment_id;
+    }
+  } else if (s[qid].client_attempt_id !== attempt?.client_attempt_id) {
+    delete s[qid].client_attempt_id;
+    delete s[qid].homework_attempt_id;
+    delete s[qid].assignment_id;
+  }
   setSRS(s);
-  syncWrongIdsAdd([qid]);
+  if (!attempt?.official) syncWrongIdsAdd([qid]);
 }
 const BOX_DELAY = { 1: 0, 2: 24 * 3600 * 1000, 3: 3 * 24 * 3600 * 1000, 4: 7 * 24 * 3600 * 1000, 5: 14 * 24 * 3600 * 1000 };
 function srsMark(itemId, isRight) {
@@ -5458,6 +5506,18 @@ function srsDueList() { const s = getSRS(); const now = Date.now(); return Objec
 
 /********************* Session Flow *********************/
 function startSession() {
+  if (getActiveSet()?.partialBank && !ActiveAssignmentLaunch && !App.sessionOverrideItems?.length) {
+    if (customStartWaiting) return;
+    customStartWaiting = true;
+    const requestedSet = Library.activeSetId;
+    toast('Loading questions for your drill…');
+    void ensureFullBank().then(set => {
+      customStartWaiting = false;
+      if (!set) { toast('Could not load the question bank. Try again.'); return; }
+      if (Library.activeSetId === requestedSet && $('view-setup')?.classList.contains('active')) startSession();
+    });
+    return;
+  }
   if (ActiveAssignmentLaunch) {
     const saved = AssignmentProgress.read(StorageScopeUserId, ASSIGNMENT_ID, ActiveAssignmentLaunch.retryMode);
     if (AssignmentProgress.matches(saved, ActiveAssignmentLaunch.items)) { resumeAssignment(saved); return; }
@@ -5473,7 +5533,7 @@ function startSession() {
     toast('Mistake Notebook empty');
     return;
   }
-  App.correct = 0; App.sessionBuzzTimes = []; App.resultsCorrect = []; App.submittedAnswers = []; App.i = 0; App.phase = 'idle'; App.curItem = null;
+  App.correct = 0; App.sessionBuzzTimes = []; App.resultsCorrect = []; App.submittedAnswers = []; App.attemptDetails = []; App.i = 0; App.phase = 'idle'; App.curItem = null;
   App.sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   App.sessionSetId = !AssignmentSessionActive && !practicingWrongBank ? String(set?.savedSetId || '') : '';
   App.sessionSetTitle = String(set?.name || '');
@@ -5511,6 +5571,9 @@ function startSession() {
   renderPracticeBowlTopic();
   App.sessionOverrideItems = null;
 
+  App.answerMode = AssignmentSessionActive ? 'competition' : Settings.answerMode;
+  $('view-practice').dataset.answerMode = App.answerMode;
+  if (!AssignmentSessionActive && !hasSessionOverride && set) rememberDrill(set);
   App.startTs = performance.now();
   saveAssignmentProgress();
   updateHeader();
@@ -5521,6 +5584,7 @@ function startSession() {
 }
 
 async function nextQuestion(first = false) {
+  clearTimeout(App.advanceTimer);
   stopSpeech(true); App.readingAbort = false;
   const run = speechRun;
   App.submitBusy = false;
@@ -5545,6 +5609,15 @@ async function nextQuestion(first = false) {
   const bz = $('btn-buzz'); if (bz) bz.classList.add('pulse');
 
   App.buzzStart = performance.now(); App.buzzAt = null;
+  const clue = $('study-clue');
+  clue.hidden = App.answerMode !== 'study';
+  if (App.answerMode === 'study') {
+    clue.textContent = item.question;
+    App.lastLines = [item.question];
+    startTypingPhase(0);
+    return;
+  }
+  clue.textContent = '';
   await readProgressive(IHBBBowlTopics.spokenQuestion(App.sessionBowlTopic, item.question));
   if (App.phase !== 'reading' || App.readingAbort || run !== speechRun) return;
   startCountdown(5);
@@ -5599,6 +5672,7 @@ function showAnswer() {
 function markRight() {
   if (App.phase !== 'answering') return;
   playFeedbackCue('correct');
+  if (isWrongBankPracticeEnabled()) srsMark(App.curItem.id, true);
   App.correct++; App.resultsCorrect.push(true); App.sessionBuzzTimes.push(App.buzzAt || 0); finishMark(true);
 }
 function markWrong() {
@@ -5608,13 +5682,16 @@ function markWrong() {
 }
 
 function finishMark(isRight) {
+  clearTimeout(App.advanceTimer);
   saveAssignmentProgress();
   unlockPracticeAfterGrade();
-  if (isWrongBankPracticeEnabled()) srsMark(App.curItem.id, isRight);
-  if (Settings.autoAdvance) {
-    setPracticeButtons({ buzz: false, next: false, right: false, wrong: false, replay: true, alias: true, flag: true });
+  if (Settings.autoAdvance && isRight !== null) {
+    setPracticeButtons({ buzz: false, next: true, right: false, wrong: false, replay: true, alias: true, flag: true });
     const delay = clamp(parseInt(($('autoAdvanceDelay') && $('autoAdvanceDelay').value) || '1', 10), 0, 5);
-    setTimeout(() => { nextQuestion(false); }, delay * 1000);
+    const session = App.sessionId, index = App.i;
+    App.advanceTimer = setTimeout(() => {
+      if (App.sessionId === session && App.i === index && App.phase === 'graded' && $('view-practice')?.classList.contains('active')) nextQuestion(false);
+    }, delay * 1000);
   } else {
     setPracticeButtons({ buzz: false, next: true, right: false, wrong: false, replay: true, alias: true, flag: true });
     const nx = $('btn-next'); if (nx) nx.disabled = false;
@@ -5627,8 +5704,9 @@ function finishSession() {
   App.phase = 'done';
   playFeedbackCue('finish');
   const durSec = (performance.now() - App.startTs) / 1000;
-  const total = App.order.length, correct = App.correct, acc = total ? Math.round(correct / total * 100) : 0;
-  const st = $('status'); if (st) st.textContent = `Complete — ${correct}/${total} (${acc}%).`;
+  const total = App.resultsCorrect.filter(result => typeof result === 'boolean').length;
+  const correct = App.correct;
+  const st = $('status'); if (st) st.textContent = `Complete — ${correct} correct, ${total - correct} missed, ${App.resultsCorrect.length - total} pending.`;
   setPracticeButtons({ buzz: false, next: false, right: false, wrong: false, replay: false, alias: false, flag: false });
   pushSession(total, correct, durSec, App.sessionBuzzTimes, App.pool, App.order, App.resultsCorrect, App.sessionId);
   syncStudyLaterButton();
@@ -5651,6 +5729,9 @@ function pushSession(total, correct, durSec, buzzTimes, pool, order, results, se
       source: it.meta?.source || '',
       question_text: String(it.question || ''),
       expected_answer: String(it.answer || ''),
+      aliases: Array.isArray(it.aliases) ? it.aliases : [],
+      instructions: it.instructions || it.answer_instructions || '',
+      ...(App.attemptDetails?.[index] || {}),
       ...(index < App.submittedAnswers.length ? { user_answer: String(App.submittedAnswers[index] || '') } : {}),
       activity_type: AssignmentSessionActive ? 'homework' : 'practice',
       assignment_id: AssignmentSessionActive ? String(ASSIGNMENT_ID || '') : '',
@@ -5672,6 +5753,8 @@ function pushSession(total, correct, durSec, buzzTimes, pool, order, results, se
     results: res,
     meta
   };
+  const existing = arr.findIndex(row => row.sid === record.sid);
+  if (existing >= 0) arr.splice(existing, 1);
   arr.unshift(record);
   let localHistory = arr.slice(0, 200);
   while (localHistory.length) {
@@ -5691,14 +5774,17 @@ function pushSession(total, correct, durSec, buzzTimes, pool, order, results, se
 function normalizeSessionRecordForSync(record) {
   const buzz = Array.isArray(record?.buzz) ? record.buzz.map(x => Number.isFinite(Number(x)) ? Number(x) : 0) : [];
   const items = Array.isArray(record?.items) ? record.items.map(x => String(x || '').trim()) : [];
-  const results = Array.isArray(record?.results) ? record.results.map(x => !!x).slice(0, items.length) : [];
+  const results = Array.isArray(record?.results) ? record.results.map(x => x === null ? null : !!x).slice(0, items.length) : [];
   const meta = Array.isArray(record?.meta) ? record.meta.slice(0, items.length).map(m => {
     const normalized = {
       category: String(m?.category || ''),
       era: String(m?.era || ''),
       source: String(m?.source || '')
     };
-    for (const key of ['question_text', 'expected_answer', 'user_answer', 'activity_type', 'assignment_id', 'assignment_title', 'retry_mode', 'set_id', 'set_title']) {
+    if (Array.isArray(m?.aliases)) normalized.aliases = m.aliases;
+    if (m?.instructions) normalized.instructions = m.instructions;
+    if (m?.review_requested) normalized.review_requested = true;
+    for (const key of ['client_attempt_id', 'status', 'reason', 'failure_code', 'question_text', 'expected_answer', 'user_answer', 'activity_type', 'assignment_id', 'assignment_title', 'retry_mode', 'set_id', 'set_title']) {
       if (typeof m?.[key] === 'string') normalized[key] = m[key];
     }
     return normalized;
@@ -6044,37 +6130,113 @@ function renderMobileRecordList(containerId, cards, emptyTitle, emptyCopy) {
   container.innerHTML = cards.join('');
 }
 
+const pendingReviewRequests = new Set();
+
+function renderPendingReview(history) {
+  const list = $('review-pending-list');
+  const details = $('review-pending');
+  const queued = getPendingGradeAttempts();
+  const pending = queued.map(attempt => ({ ...attempt, queued: true }));
+  const queuedIds = new Set(queued.map(attempt => attempt.client_attempt_id));
+  for (const record of history) {
+    (record?.results || []).forEach((result, index) => {
+      const meta = record.meta?.[index];
+      if (result === null && meta && !queuedIds.has(meta.client_attempt_id)) pending.push(meta);
+    });
+  }
+
+  list.replaceChildren();
+  const label = $('review-pending-label');
+  if (pending.length) label.textContent = `Review pending answers (${pending.length})`;
+  // Keep the result announced and visible after the final retry succeeds.
+  details.hidden = !pending.length && !$('review-resolution').textContent;
+  if (!pending.length) label.textContent = 'Grading updates';
+  if (pending.length && URL_PARAMS.get('pending') === '1' && !details.dataset.openedOnReturn) {
+    details.open = true;
+    details.dataset.openedOnReturn = '1';
+  }
+  for (const attempt of pending) {
+    const li = document.createElement('li');
+    const heading = document.createElement('strong');
+    heading.textContent = attempt.question_text || 'Saved question';
+    const answer = document.createElement('p');
+    answer.textContent = `Your answer: ${attempt.user_answer || '(blank)'}`;
+    const reason = document.createElement('p');
+    reason.className = 'muted';
+    reason.textContent = attempt.reason || 'A ruling is still needed.';
+    li.append(heading, answer);
+    if (attempt.expected_answer) {
+      const expected = document.createElement('p');
+      expected.textContent = `Accepted answer: ${attempt.expected_answer}`;
+      li.append(expected);
+    }
+    li.append(reason);
+    if (!attempt.queued && attempt.assignment_id) {
+      const link = document.createElement('a');
+      link.href = 'student.html?tab=assignments';
+      link.textContent = 'View assignment review';
+      li.append(link);
+    } else if (attempt.queued) {
+      if (['AUTH_REQUIRED', 'AUTH_UNAVAILABLE'].includes(attempt.failure_code)) {
+        const link = document.createElement('a');
+        link.href = 'login.html?resume=grading' + (attempt.assignment_id ? '&assignment=' + encodeURIComponent(attempt.assignment_id) : '');
+        link.textContent = 'Sign in and resume grading';
+        li.append(link);
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn ghost';
+      button.dataset.retryRuling = attempt.client_attempt_id;
+      button.disabled = pendingReviewRequests.has(attempt.client_attempt_id);
+      button.textContent = button.disabled ? 'Checking answer…' : 'Retry grading';
+      li.append(button);
+      appendSoloRulingControls(li, attempt);
+    }
+    list.append(li);
+  }
+  return pending.length;
+}
+
+function renderSessionSummary(history) {
+  const record = history[0];
+  const score = IHBBSessionReview.summarize(record);
+  const pendingCount = renderPendingReview(history);
+  $('review-result-band').hidden = !record;
+  $('review-breakdown').hidden = score.accuracy === null;
+  $('r-last-correct').textContent = score.correct;
+  $('r-last-missed').textContent = score.missed;
+  $('r-last-pending').textContent = score.pending;
+  const caption = $('review-result-caption');
+  if (record) {
+    const note = score.accuracy === null ? 'Awaiting a ruling' : `${score.accuracy}% accuracy on scored answers`;
+    caption.textContent = `${fmtDate(record.ts)} · ${prettyDur(record.dur)} · ${note}`;
+  } else caption.textContent = 'Complete a drill to see your results here.';
+  const retry = $('btn-review-misses');
+  retry.hidden = !score.missed || !record?.results?.includes(false);
+  retry.disabled = Boolean(ASSIGNMENT_ID && AssignmentSessionActive);
+  retry.textContent = score.missed === 1 ? 'Retry the missed question' : `Retry the ${score.missed} misses`;
+  $('review-browse-questions').className = `btn ${retry.hidden && !pendingCount ? 'pri' : 'ghost'}`;
+}
+
 function renderHistory() {
-  const arr = JSON.parse(localStorage.getItem(KEY_SESS) || '[]');
+  const arr = readCoachChatSessions();
   const tb = document.querySelector('#tbl-history tbody'); if (!tb) return;
   tb.innerHTML = '';
-  if (arr[0]) {
-    $('r-last-total').textContent = arr[0].total;
-    $('r-last-correct').textContent = arr[0].correct;
-    $('r-last-acc').textContent = arr[0].acc + '%';
-    $('r-last-dur').textContent = prettyDur(arr[0].dur);
-  } else {
-    $('r-last-total').textContent = '—';
-    $('r-last-correct').textContent = '—';
-    $('r-last-acc').textContent = '—';
-    $('r-last-dur').textContent = '—';
-  }
+  renderSessionSummary(arr);
   const mobileCards = [];
   for (const s of arr) {
+    const score = IHBBSessionReview.summarize(s);
+    const ruled = score.correct + score.missed;
+    const accuracy = score.accuracy === null ? '—' : `${score.accuracy}%`;
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${fmtDate(s.ts)}</td><td>${s.total}</td><td>${s.correct}</td><td>${s.acc}%</td><td>${prettyDur(s.dur)}</td><td><button class='btn ghost' data-replay='${s.ts}'>Repeat</button></td>`;
+    const action = `<button class="btn ghost" data-replay="${escHtml(String(s.ts))}">Repeat</button>`;
+    tr.innerHTML = `<td>${escHtml(fmtDate(s.ts))}</td><td>${ruled}</td><td>${score.correct}</td><td>${score.pending}</td><td>${accuracy}</td><td>${escHtml(prettyDur(s.dur))}</td><td>${action}</td>`;
     tb.appendChild(tr);
     mobileCards.push(mobileRecordCard({
       eyebrow: fmtDate(s.ts),
-      title: `${s.correct}/${s.total} correct`,
-      pills: [
-        ['Accuracy', `${s.acc}%`],
-        ['Duration', prettyDur(s.dur)]
-      ],
-      details: [
-        `Finished on ${escHtml(fmtDate(s.ts))}.`
-      ],
-      actionHtml: `<button class="btn ghost" data-replay="${escHtml(String(s.ts))}">Repeat</button>`
+      title: `${score.correct} correct · ${score.missed} missed · ${score.pending} pending`,
+      pills: [['Accuracy', accuracy], ['Duration', prettyDur(s.dur)]],
+      actionHtml: action
     }));
   }
   const bindRepeatButtons = (root) => {
@@ -6085,21 +6247,37 @@ function renderHistory() {
   bindRepeatButtons($('history-mobile-list'));
 }
 
-function repeatSession(ts) {
-  const arr = JSON.parse(localStorage.getItem(KEY_SESS) || '[]');
-  const s = arr.find(x => String(x.ts) === String(ts));
-  if (!s) { toast('Session not found'); return; }
-  // Resolve history items across every loaded set (and the notebook) so repeat works
-  // even when the Mistake Notebook set is currently selected.
-  const map = libraryItemsById();
-  if (isMistakeNotebookSetId(Library.activeSetId)) {
-    for (const item of buildMistakeNotebookItems()) if (!map.has(item.id)) map.set(item.id, item);
+async function repeatSession(ts, onlyMissed = false) {
+  const record = readCoachChatSessions().find(s => String(s.ts) === String(ts));
+  if (!record) { toast('Session history is unavailable on this device.'); return; }
+  if (ASSIGNMENT_ID) {
+    if (AssignmentSessionActive) { toast('Save your assignment before starting a practice retry.'); return; }
+    const route = new URL('index.html', window.location.href);
+    route.search = new URLSearchParams({ drill: '1', retrySession: String(ts), ...(onlyMissed ? { missed: '1' } : {}) });
+    window.location.assign(route.href);
+    return;
   }
-  const sessionItems = s.items.map(id => map.get(id)).filter(Boolean);
-  if (!sessionItems.length) { toast('Saved questions are unavailable in this set'); return; }
-  App.sessionOverrideItems = sessionItems;
-  App.size = sessionItems.length;
+  const count = onlyMissed ? IHBBSessionReview.summarize(record).missed : record.items?.length;
+  let items = sessionQuestions(record, onlyMissed);
+  if (items.length < count) {
+    await ensureFullBank();
+    items = sessionQuestions(record, onlyMissed);
+  }
+  if (!items.length) { toast('The questions for this session are unavailable.'); return; }
+  if (items.length < count) toast(`Loaded ${items.length} of ${count} saved questions.`);
+  App.sessionOverrideItems = items;
+  App.size = items.length;
   startSession();
+}
+
+function retryLatestMisses() {
+  const record = readCoachChatSessions()[0];
+  if (!record?.results?.includes(false)) { toast('No missed questions in your latest session.'); return; }
+  return repeatSession(record.ts, true);
+}
+
+function launchHistoryFromUrl() {
+  return repeatSession(URL_PARAMS.get('retrySession'), URL_PARAMS.get('missed') === '1');
 }
 
 function wrongRecords() {
@@ -6229,6 +6407,7 @@ function latestSessionAccuracy(field) {
   const storedMeta = Array.isArray(record.meta) ? record.meta : [];
   const stats = new Map();
   ids.forEach((id, index) => {
+    if (typeof results[index] !== 'boolean') return;
     const meta = storedMeta[index] || itemById.get(String(id || ''))?.meta || {};
     const key = String(meta?.[field] || '').trim();
     if (!key) return;
@@ -6289,7 +6468,13 @@ function openSessionOptionsView() {
 }
 $('nav-session')?.addEventListener('click', (e) => { e.preventDefault(); playFeedbackCue('nav'); openSessionOptionsView(); });
 $('nav-practice')?.addEventListener('click', (e) => {
-  e.preventDefault(); playFeedbackCue('nav'); navSet('nav-practice'); SHOW('view-practice');
+  e.preventDefault(); playFeedbackCue('nav');
+  if (['idle', 'done'].includes(App.phase) && !ASSIGNMENT_ID && !BROWSED_SET_ID) {
+    if (!$('start-mixed-drill').disabled) void quickStartMixed();
+    else { navSet('nav-setup'); SHOW('view-setup'); }
+    return;
+  }
+  navSet('nav-practice'); SHOW('view-practice');
   schedulePracticeViewportFit({ align: true });
 });
 $('nav-review')?.addEventListener('click', async (e) => {
@@ -6339,21 +6524,25 @@ $('len-custom')?.addEventListener('input', () => {
 }));
 
 // Presets
-$('savePreset')?.addEventListener('click', () => {
-  const name = prompt('Preset name'); if (!name) return;
-  Presets[name] = {
+function currentDrillSettings() {
+  return {
+    answerMode: Settings.answerMode,
     voice: Settings.voice, rate: rate(),
     strict: ($('strictMode') && $('strictMode').checked) || false,
     autoAdvance: ($('autoAdvance') && $('autoAdvance').checked) || false,
-    autoAdvanceDelay: parseInt(($('autoAdvanceDelay') && $('autoAdvanceDelay').value) || '1', 10) || 1,
+    autoAdvanceDelay: Settings.autoAdvanceDelay,
     cueTicks: ($('cueTicks') && $('cueTicks').checked) || false,
     cueBeep: ($('cueBeep') && $('cueBeep').checked) || false,
     haptics: ($('haptics') && $('haptics').checked) || false,
     captions: !!$('captions')?.checked,
     mode: App.mode,
     practiceWrongBank: isWrongBankPracticeEnabled(),
-    size: App.size, filters: App.filters, setId: Library.activeSetId
+    size: App.size, filters: { ...App.filters, cats: [...App.filters.cats], eras: [...App.filters.eras] }, setId: Library.activeSetId
   };
+}
+$('savePreset')?.addEventListener('click', () => {
+  const name = prompt('Preset name'); if (!name) return;
+  Presets[name] = currentDrillSettings();
   savePresets(); renderPresets(); toast('Preset saved');
 });
 $('presetSel')?.addEventListener('change', (e) => { const n = e.target.value; if (!n) return; applyPreset(Presets[n]); toast('Preset loaded'); });
@@ -6371,21 +6560,105 @@ $('testVoice')?.addEventListener('click', () => speakOnce("Pronunciation test: Y
   saveSettings(); updateSetupOverview();
 }));
 $('autoAdvanceDelay')?.addEventListener('input', () => {
-  const el = $('autoAdvanceDelay'); Settings.autoAdvanceDelay = parseInt((el && el.value) || '1', 10) || 1; saveSettings(); updateSetupOverview();
+  const el = $('autoAdvanceDelay'); Settings.autoAdvanceDelay = clamp(parseInt(el?.value || '1', 10), 0, 5); saveSettings(); updateSetupOverview();
 });
 
-function startLastPresetSession() {
-  const first = Object.values(Presets)[0];
-  if (first) applyPreset(first);
+function renderPracticeMode() {
+  document.querySelectorAll('[name="answer-mode"]').forEach(input => {
+    input.checked = input.value === Settings.answerMode;
+  });
+}
+document.querySelectorAll('[name="answer-mode"]').forEach(input => input.addEventListener('change', () => {
+  if (!input.checked) return;
+  Settings.answerMode = input.value;
+  saveSettings();
+  updateSetupOverview();
+}));
+$('drill-customization')?.addEventListener('toggle', updateSetupMobileDock);
+
+function renderLastDrill() {
+  const button = $('startLast');
+  const last = Settings.lastDrill;
+  if (!button) return;
+  button.hidden = !last?.label;
+  if (last?.label) button.textContent = 'Repeat ' + last.label;
+}
+function rememberDrill(set, quick = false) {
+  const settings = currentDrillSettings();
+  const scope = [App.sessionBowlTopic?.topic, ...(settings.filters.cats || []), ...(settings.filters.eras || []).map(getEraName), settings.filters.src].filter(Boolean).join(' · ');
+  const name = isMistakeNotebookSetId(set.id) || !set.volatile || set.savedSet ? questionSetDisplayName(set) : '';
+  const label = [App.order.length + '-question', name, scope || (name ? '' : 'mixed'), settings.answerMode === 'study' ? 'study drill' : 'competition drill'].filter(Boolean).join(' ');
+  Settings.lastDrill = { ...settings, label, quick };
+  try { saveSettings(); } catch { /* A drill can run with browser storage disabled. */ }
+  renderLastDrill();
+}
+async function startLastPresetSession() {
+  const last = Settings.lastDrill;
+  if (!last || ActiveAssignmentLaunch || BROWSED_SET_ID) return;
+  await ensureStartupBank();
+  if (last.quick) {
+    applyPreset(last);
+    await quickStartMixed();
+    return;
+  }
+  if (last.filters?.bowlTopic && !(await ensureFullBank())) return;
+  if (!isMistakeNotebookSetId(last.setId) && !Library.sets.some(set => set.id === last.setId)) {
+    toast('That question set is unavailable. Choose a set in Customize drill.');
+    $('drill-customization').open = true;
+    return;
+  }
+  applyPreset(last);
   startSession();
 }
+let quickStartBusy = false;
+async function quickStartMixed() {
+  if (quickStartBusy || ActiveAssignmentLaunch || ASSIGNMENT_ID || BROWSED_SET_ID) return;
+  quickStartBusy = true;
+  const button = $('start-mixed-drill');
+  const status = $('quick-start-status');
+  button.disabled = true;
+  try {
+    const starter = await ensureStartupBank();
+    const bank = starter && (Library.sets.find(set => set.id === starter.id) || starter);
+    if (!bank?.items?.length) {
+      status.textContent = 'The question bank could not load. Select Start to retry.';
+      return;
+    }
+    Library.activeSetId = bank.id;
+    setPracticeWrongBank(false);
+    App.filters = { cat: '', cats: [], era: '', eras: [], src: '', bowlTopic: '' };
+    setLenFromPreset(10);
+    renderLibrarySelectors();
+    updateSetMeta();
+    App.sessionOverrideItems = IHBBBowlTopics.mixedQuestions(bank, 10);
+    App.sessionOverrideBowlTopic = null;
+    startSession();
+    rememberDrill(bank, true);
+    status.textContent = '';
+  } catch (error) {
+    console.warn('Could not start mixed drill', error);
+    status.textContent = 'The drill could not start. Select Start to retry.';
+  } finally {
+    button.disabled = false;
+    quickStartBusy = false;
+  }
+}
+function startRequestedQuickDrill(initialBank) {
+  if (ASSIGNMENT_ID || BROWSED_SET_ID) return;
+  $('start-mixed-drill').disabled = false;
+  $('quick-start-status').textContent = initialBank ? '' : 'The question bank could not load. Select Start to retry.';
+  if (!initialBank || URL_PARAMS.get('quick') !== 'mixed' || URL_PARAMS.has('view') || App.phase !== 'idle') return;
+  const url = new URL(window.location.href);
+  url.searchParams.delete('quick');
+  window.history.replaceState(null, '', url);
+  return quickStartMixed();
+}
+$('start-mixed-drill')?.addEventListener('click', quickStartMixed);
 
 $('startSession')?.addEventListener('click', startSession);
 $('startSessionMobile')?.addEventListener('click', startSession);
 $('startSessionDock')?.addEventListener('click', startSession);
 $('startLast')?.addEventListener('click', startLastPresetSession);
-$('startLastMobile')?.addEventListener('click', startLastPresetSession);
-$('startLastDock')?.addEventListener('click', startLastPresetSession);
 document.querySelectorAll('[data-open-session-options="true"]').forEach((link) => {
   link.addEventListener('click', (e) => {
     e.preventDefault();
@@ -6436,7 +6709,29 @@ $('btn-clear-wrong')?.addEventListener('click', () => {
   renderWrongBank();
   toast('Mistake Notebook cleared');
 });
-$('btn-review-misses')?.addEventListener('click', reviewMissedNow);
+$('btn-review-misses')?.addEventListener('click', retryLatestMisses);
+$('review-pending-list')?.addEventListener('click', async event => {
+  const button = event.target.closest('button[data-retry-ruling]');
+  const id = button?.dataset.retryRuling;
+  if (!id || pendingReviewRequests.has(id)) return;
+  pendingReviewRequests.add(id);
+  button.disabled = true;
+  button.textContent = 'Checking answer…';
+  const status = $('review-resolution');
+  status.textContent = 'Checking your saved answer…';
+  try {
+    const result = await retryPendingGrade(id);
+    status.textContent = result?.status === 'correct' ? 'Answer accepted. Score updated.'
+      : result?.status === 'incorrect' ? 'Answer marked incorrect. Score updated.'
+      : result?.reason || 'Your answer is still pending. You can retry later.';
+  } catch {
+    status.textContent = 'Your answer is still pending. You can retry later.';
+  } finally {
+    pendingReviewRequests.delete(id);
+    renderHistory();
+    drawCharts();
+  }
+});
 $('btn-practice-due')?.addEventListener('click', reviewMissedNow);
 $('wrong-refresh')?.addEventListener('click', async () => {
   await initWrongBankSync();
@@ -6498,7 +6793,21 @@ document.addEventListener('click', (e) => {
 const LIBRARY_PAGE_SIZE = 100;
 const LIBRARY_BOWL_PAGE_SIZE = 12;
 let LibraryPage = 1;
-function resetLibraryPage() { LibraryPage = 1; }
+const librarySelection = new Set();
+let visibleLibraryEntries = [];
+let readerEntries = [];
+let readerCursor = 0;
+let readerGroup = null;
+let renderedLibrarySet = '';
+function resetLibraryPage() {
+  LibraryPage = 1;
+  librarySelection.clear();
+}
+function updateLibrarySelection() {
+  const button = $('lib-practice-selected');
+  button.textContent = `Practice selected (${librarySelection.size})`;
+  button.hidden = !librarySelection.size;
+}
 $('lib-set-sel')?.addEventListener('change', (e) => { Library.activeSetId = e.target.value || null; resetLibraryPage(); saveLibrarySafe('remember question set selection'); renderLibrarySelectors(); renderLibraryTable(); });
 $('lib-search')?.addEventListener('input', () => { resetLibraryPage(); renderLibraryTable(); });
 function syncLibraryBowlControls() {
@@ -6524,7 +6833,8 @@ function syncLibraryBowlControls() {
     });
   }
   const field = $('lib-bowl-topic-field'); if (field) field.hidden = !toggle.checked;
-  const search = $('lib-search'); if (search) search.placeholder = toggle.checked ? 'Search sets by topic or packet…' : 'Search question/answer…';
+  const search = $('lib-search'); if (search) search.placeholder = toggle.checked ? 'Search sets by topic or packet…' : 'Search a clue or answer…';
+  if ($('lib-read')) $('lib-read').hidden = toggle.checked;
   const practiceFiltered = $('lib-practice-filtered'); if (practiceFiltered) practiceFiltered.hidden = toggle.checked;
 }
 function libraryMatchingEntries() {
@@ -6564,6 +6874,7 @@ function renderLibraryBowlSets() {
             <p class="library-bowl-set-answer"><strong>Answer:</strong> ${escHtml(item.answer)}</p></li>`).join('')}
         </ol>
       </details>
+      <button class="btn ghost" type="button" data-library-read-bowl-set="${escHtml(group.id)}">Read this set</button>
       <button class="btn pri" type="button" data-library-practice-bowl-set="${escHtml(group.id)}" aria-label="Practice entire ${escHtml(group.topic)} set">Practice entire set</button>
     </article>`).join('');
   if (!matches.length) list.innerHTML = '<div class="list-empty"><p>No third-quarter sets match.</p><p class="muted">Try another topic or packet name, or clear the filters.</p></div>';
@@ -6593,21 +6904,7 @@ document.addEventListener('click', e => {
 ['lib-third-quarter-only', 'lib-bowl-topic'].forEach(id => $(id)?.addEventListener('change', () => {
   resetLibraryPage(); renderLibraryTable();
 }));
-// Keep Library region filter in sync with Setup filter and App.filters
-$('lib-filter-cat')?.addEventListener('change', (e) => {
-  resetLibraryPage();
-  renderLibraryTable();
-  const v = e.target.value || '';
-  const fc = $('filter-cat'); if (fc) fc.value = v;
-  App.filters.cat = v;
-  App.filters.cats = v ? [v] : [];
-  // Sync Setup chips
-  try {
-    const set = getActiveSet();
-    const cats = set ? [...new Set(set.items.map(it => it.meta?.category || '').filter(Boolean))] : [];
-    renderCategoryChips(cats);
-  } catch { }
-});
+$('lib-filter-cat')?.addEventListener('change', () => { resetLibraryPage(); renderLibraryTable(); });
 $('lib-filter-era')?.addEventListener('change', () => { resetLibraryPage(); renderLibraryTable(); });
 $('lib-page-prev')?.addEventListener('click', () => {
   if (LibraryPage <= 1) return;
@@ -6621,158 +6918,201 @@ $('lib-page-next')?.addEventListener('click', () => {
   $('lib-pagination')?.scrollIntoView({ block: 'nearest' });
 });
 
-// Quick-start practice with current Library filters
-$('lib-practice-filtered')?.addEventListener('click', () => {
-  if ($('lib-third-quarter-only')?.checked) return;
-
-  App.filters.bowlTopic = '';
-  renderBowlTopicPicker();
-  const rc = ($('lib-filter-cat') && $('lib-filter-cat').value) || '';
-  const re = ($('lib-filter-era') && $('lib-filter-era').value) || '';
-  const fc = $('filter-cat'); if (fc) fc.value = rc; App.filters.cat = rc;
-  App.filters.era = re;
-  App.filters.eras = re ? [re] : [];
-  App.filters.cats = rc ? [rc] : [];
-  try {
-    const set = getActiveSet();
-    const cats = set ? [...new Set(set.items.map(it => it.meta?.category || '').filter(Boolean))] : [];
-    const eras = set ? sortEraCodes([...new Set(set.items.map(it => it.meta?.era || '').filter(Boolean))]) : [];
-    renderCategoryChips(cats);
-    renderEraChips(eras);
-  } catch { }
-  navSet('nav-setup'); SHOW('view-setup');
-  toast(rc ? `Region set to ${rc}` : 'All regions selected');
-});
-
-function closeLibraryQuestionModal() {
-  const modal = $('library-question-modal');
-  if (modal) modal.remove();
+// Preserve the exact filtered collection when reading or launching practice.
+function practiceLibraryEntries(entries, maxQuestions) {
+  if (!entries.length) return;
+  ActiveAssignmentLaunch = null;
+  AssignmentSessionActive = false;
+  App.sessionOverrideItems = entries.map(entry => entry.it);
+  App.sessionOverrideBowlTopic = null;
+  const previousSize = App.size;
+  App.size = maxQuestions;
+  startSession();
+  App.size = previousSize;
 }
-
-function openLibraryQuestionModal(item, index, group = null, number = null) {
+$('lib-practice-filtered')?.addEventListener('click', () => practiceLibraryEntries(visibleLibraryEntries, Math.min(10, visibleLibraryEntries.length)));
+$('lib-practice-selected')?.addEventListener('click', () => {
+  const selected = visibleLibraryEntries.filter(entry => librarySelection.has(entry.it.id));
+  practiceLibraryEntries(selected, selected.length);
+});
+$('lib-clear-filters')?.addEventListener('click', () => {
+  for (const id of ['lib-search', 'lib-filter-cat', 'lib-filter-era', 'lib-bowl-topic']) $(id).value = '';
+  $('lib-third-quarter-only').checked = false;
+  resetLibraryPage();
+  renderLibraryTable();
+  $('lib-search').focus();
+});
+$('lib-bank-retry')?.addEventListener('click', () => {
+  void ensureFullBank();
+  renderLibraryTable();
+});
+function renderReaderQuestion() {
+  const item = readerEntries[readerCursor]?.it;
   if (!item) return;
-  closeLibraryQuestionModal();
-  const modal = document.createElement('div');
-  modal.id = 'library-question-modal';
-  modal.className = 'modal-overlay library-question-modal';
-  modal.setAttribute('role', 'dialog');
-  modal.setAttribute('aria-modal', 'true');
-  modal.setAttribute('aria-labelledby', 'library-question-modal-title');
-  const aliases = (item.aliases || []).map(a => String(a || '').trim()).filter(Boolean);
-  modal.innerHTML = `
-    <div class="modal-card card library-question-modal-card">
-      <div class="section-head">
-        <div>
-          <div class="eyebrow">Question ${group && number ? `${number} of ${group.questionIds.length}` : Number(index) + 1}</div>
-          <h2 id="library-question-modal-title" class="card-title">${escHtml(item.answer || 'Answer')}</h2>
-        </div>
-        <button class="btn ghost library-question-modal-close" type="button" aria-label="Close question popup">Close</button>
-      </div>
-      <div class="library-question-modal-body">
-        ${group ? `<div class="library-bowl-context"><strong>${escHtml(group.topic)}</strong><p class="muted">${escHtml(group.prompt)}</p><p class="muted">${escHtml(IHBBBowlTopics.packetLabel(group.packet))}</p></div>` : ''}
-        <div>
-          <div class="empty-kicker">Question</div>
-          <p class="library-question-text">${escHtml(item.question || 'No question text available.')}</p>
-        </div>
-        <div class="library-question-meta-grid">
-          <div class="pill">Region: ${escHtml(item.meta?.category || '—')}</div>
-          <div class="pill">Era: ${escHtml(getEraName(item.meta?.era || '') || '—')}</div>
-          <div class="pill">Source: ${escHtml(item.meta?.source || '—')}</div>
-        </div>
-        ${aliases.length ? `<div><div class="empty-kicker">Aliases</div><p class="muted">${escHtml(aliases.join(', '))}</p></div>` : ''}
-      </div>
-    </div>
-  `;
-  document.body.appendChild(modal);
-  modal.querySelector('.library-question-modal-close')?.focus();
+  const metadata = [item.meta?.category, getEraName(item.meta?.era || '')].filter(Boolean);
+  $('lib-reader-position').textContent = [`Question ${readerCursor + 1} of ${readerEntries.length.toLocaleString()}`, ...metadata].join(' · ');
+  $('lib-reader-context').hidden = !readerGroup;
+  $('lib-reader-context').textContent = readerGroup ? [readerGroup.topic, readerGroup.prompt].filter(Boolean).join(' — ') : '';
+  $('lib-reader-question').textContent = item.question;
+  $('lib-reader-answer').hidden = true;
+  $('lib-reader-reveal').textContent = 'Reveal answer';
+  $('lib-reader-reveal').setAttribute('aria-expanded', 'false');
+  $('lib-reader-canonical').textContent = item.answer;
+  $('lib-reader-aliases').textContent = item.aliases?.length ? 'Also accepted: ' + item.aliases.join(' · ') : '';
+  $('lib-reader-prev').disabled = readerCursor === 0;
+  $('lib-reader-next').disabled = readerCursor === readerEntries.length - 1;
+  const saved = isQuestionInStudyLaterSet(item);
+  $('lib-reader-save').textContent = saved ? 'Saved to Study Later' : 'Save to Study Later';
+  $('lib-reader-save').disabled = saved;
 }
-
-document.addEventListener('click', (e) => {
-  const openButton = e.target.closest?.('.library-answer-button');
-  if (openButton) {
-    const set = getActiveSet();
-    const index = Number(openButton.dataset.libraryIndex);
-    const item = Number.isInteger(index) ? set?.items?.[index] : null;
-    if (item) openLibraryQuestionModal(item, index, IHBBBowlTopics.selectedGroup(set, openButton.dataset.bowlTopicId), Number(openButton.dataset.bowlQuestionNumber));
-    return;
+function openLibraryReader(entries, position = 0, group = null) {
+  if (!entries.length || position < 0) return;
+  readerEntries = entries;
+  readerCursor = position;
+  readerGroup = group;
+  renderReaderQuestion();
+  $('library-reader').showModal();
+  $('lib-reader-reveal').focus();
+}
+function moveReader(by) {
+  const next = readerCursor + by;
+  if (next < 0 || next >= readerEntries.length) return;
+  readerCursor = next;
+  renderReaderQuestion();
+  $('library-reader').scrollTop = 0;
+  if (document.activeElement?.disabled) $('lib-reader-reveal').focus();
+}
+$('lib-read')?.addEventListener('click', () => openLibraryReader(visibleLibraryEntries, (LibraryPage - 1) * LIBRARY_PAGE_SIZE));
+$('lib-reader-prev')?.addEventListener('click', () => moveReader(-1));
+$('lib-reader-next')?.addEventListener('click', () => moveReader(1));
+$('lib-reader-close')?.addEventListener('click', () => $('library-reader').close());
+$('library-reader')?.addEventListener('close', () => {
+  if (!readerGroup) {
+    LibraryPage = 1 + Math.floor(readerCursor / LIBRARY_PAGE_SIZE);
+    renderLibraryTable();
+    const index = readerEntries[readerCursor]?.idx;
+    const controls = document.querySelectorAll(`#view-library [data-reader-index="${index}"]`);
+    Array.from(controls).find(button => button.getClientRects().length)?.focus();
   }
-  const studyLaterToggleButton = e.target.closest?.('[data-study-later-toggle]');
-  if (studyLaterToggleButton) {
-    const set = getActiveSet();
-    const index = Number(studyLaterToggleButton.dataset.libraryIndex);
-    const item = Number.isInteger(index) ? set?.items?.[index] : null;
-    if (!item) return;
-    if (isQuestionInStudyLaterSet(item)) removeQuestionFromStudyLaterSet(item.id);
-    else saveQuestionToStudyLaterSet(item);
-    return;
-  }
-  const studyLaterRemoveButton = e.target.closest?.('[data-study-later-remove]');
-  if (studyLaterRemoveButton) {
-    removeQuestionFromStudyLaterSet(studyLaterRemoveButton.dataset.studyLaterRemove);
-    return;
-  }
-  if (e.target.closest?.('.library-question-modal-close') || e.target.id === 'library-question-modal') {
-    closeLibraryQuestionModal();
+  readerEntries = [];
+  readerGroup = null;
+});
+$('library-reader')?.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault();
+    moveReader(event.key === 'ArrowLeft' ? -1 : 1);
   }
 });
-
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && $('library-question-modal')) closeLibraryQuestionModal();
+$('lib-reader-reveal')?.addEventListener('click', () => {
+  const reveal = $('lib-reader-answer').hidden;
+  $('lib-reader-answer').hidden = !reveal;
+  $('lib-reader-reveal').setAttribute('aria-expanded', String(reveal));
+  $('lib-reader-reveal').textContent = reveal ? 'Hide answer' : 'Reveal answer';
+});
+$('lib-reader-save')?.addEventListener('click', () => {
+  const item = readerEntries[readerCursor]?.it;
+  if (item && saveQuestionToStudyLaterSet(item)) {
+    $('lib-reader-save').textContent = 'Saved to Study Later';
+    $('lib-reader-save').disabled = true;
+    $('lib-reader-reveal').focus();
+  }
+});
+$('view-library')?.addEventListener('change', event => {
+  const input = event.target.closest('[data-select-question]');
+  if (!input) return;
+  const id = input.dataset.selectQuestion;
+  if (input.checked) librarySelection.add(id);
+  else librarySelection.delete(id);
+  document.querySelectorAll('#view-library [data-select-question]').forEach(control => {
+    if (control.dataset.selectQuestion === id) control.checked = input.checked;
+  });
+  updateLibrarySelection();
+});
+$('view-library')?.addEventListener('click', event => {
+  const groupButton = event.target.closest('[data-library-read-bowl-set]');
+  if (groupButton) {
+    const groupId = groupButton.dataset.libraryReadBowlSet;
+    const set = getActiveSet();
+    openLibraryReader(IHBBBowlTopics.groupItems(set, groupId).map(it => ({ it })), 0, IHBBBowlTopics.selectedGroup(set, groupId));
+    return;
+  }
+  const readerButton = event.target.closest('[data-reader-index]');
+  if (readerButton) {
+    openLibraryReader(visibleLibraryEntries, visibleLibraryEntries.findIndex(entry => entry.idx === Number(readerButton.dataset.readerIndex)));
+    return;
+  }
+  const toggle = event.target.closest('[data-study-later-toggle]');
+  if (toggle) {
+    const item = getActiveSet()?.items[Number(toggle.dataset.libraryIndex)];
+    if (item && isQuestionInStudyLaterSet(item)) removeQuestionFromStudyLaterSet(item.id);
+    else if (item) saveQuestionToStudyLaterSet(item);
+  }
+});
+document.addEventListener('click', event => {
+  const remove = event.target.closest?.('[data-study-later-remove]');
+  if (remove) removeQuestionFromStudyLaterSet(remove.dataset.studyLaterRemove);
 });
 
 function renderLibraryTable() {
+  if (!$('view-library')?.classList.contains('active')) return;
+  const set = getActiveSet();
+  if (String(set?.id || '') !== renderedLibrarySet) {
+    renderedLibrarySet = String(set?.id || '');
+    resetLibraryPage();
+  }
+  const waitingForBank = !!set?.partialBank || (!set && (!SavedQuestionSets.loaded || fullBankError));
+  const bankState = $('lib-bank-state');
+  bankState.hidden = !waitingForBank && !fullBankError;
+  bankState.querySelector('span').textContent = fullBankError ? 'The full bank could not load.' : 'Loading the full question bank…';
+  $('lib-bank-retry').hidden = !fullBankError;
+  if (set?.partialBank && !fullBankPromise && !fullBankError) void ensureFullBank();
   syncLibraryBowlControls();
   const packagedSets = !!$('lib-third-quarter-only')?.checked;
-  if ($('lib-bowl-sets')) $('lib-bowl-sets').hidden = !packagedSets;
-  if ($('lib-question-results')) $('lib-question-results').hidden = packagedSets;
-  if ($('lib-results-title')) $('lib-results-title').textContent = packagedSets ? 'Third-quarter topic sets' : 'Filtered question list';
-  if ($('lib-results-description')) $('lib-results-description').textContent = packagedSets
-    ? 'Each result is one complete original topic set. Open a set to read every question and answer.'
-    : 'Current filtered results.';
-  if (packagedSets) { renderLibraryBowlSets(); return; }
-  const set = getActiveSet(); const tb = document.querySelector('#tbl-lib tbody'); if (!tb) return;
-  tb.innerHTML = '';
-  if (!set) {
-    const summary = $('lib-pagination-summary'); if (summary) summary.textContent = 'Showing 0 questions';
-    const status = $('lib-page-status'); if (status) status.textContent = 'Page 1 of 1';
-    const prev = $('lib-page-prev'); if (prev) prev.disabled = true;
-    const next = $('lib-page-next'); if (next) next.disabled = true;
-    renderMobileRecordList('lib-mobile-list', [], 'No set selected', 'Choose a question set above to browse its questions.');
-    return;
-  }
-  const thirdQuarterOnly = !!$('lib-third-quarter-only')?.checked;
-  const isStudyLaterSet = String(set.id || '') === STUDY_LATER_SET_ID;
+  $('lib-bowl-sets').hidden = !packagedSets;
+  $('lib-question-results').hidden = packagedSets || waitingForBank;
+  $('lib-pagination').hidden = waitingForBank;
+  $('lib-results-title').textContent = packagedSets ? 'Third-quarter topic sets' : 'Questions';
+  if (packagedSets) { updateLibrarySelection(); renderLibraryBowlSets(); return; }
+  const tb = document.querySelector('#tbl-lib tbody');
+  tb.replaceChildren();
   const mobileCards = [];
-  const matchingEntries = libraryMatchingEntries();
+  const isStudyLaterSet = set?.id === STUDY_LATER_SET_ID;
+  const matchingEntries = waitingForBank ? [] : libraryMatchingEntries();
+  visibleLibraryEntries = matchingEntries;
+  if (librarySelection.size) {
+    const stillVisible = new Set(matchingEntries.map(entry => entry.it.id));
+    for (const id of librarySelection) if (!stillVisible.has(id)) librarySelection.delete(id);
+  }
+  const hasMatches = matchingEntries.length > 0;
+  $('lib-read').disabled = !hasMatches;
+  $('lib-practice-filtered').disabled = !hasMatches;
+  $('lib-practice-filtered').textContent = hasMatches ? `Practice ${Math.min(10, matchingEntries.length)} matching question${matchingEntries.length === 1 ? '' : 's'}` : 'Practice matches';
+  updateLibrarySelection();
   const pageCount = Math.max(1, Math.ceil(matchingEntries.length / LIBRARY_PAGE_SIZE));
   LibraryPage = Math.max(1, Math.min(LibraryPage, pageCount));
   const pageStart = (LibraryPage - 1) * LIBRARY_PAGE_SIZE;
   const pageEntries = matchingEntries.slice(pageStart, pageStart + LIBRARY_PAGE_SIZE);
-  pageEntries.forEach(({ it, idx, group, number }) => {
+  pageEntries.forEach(({ it, idx }, row) => {
     const tr = document.createElement('tr');
-    const savedForLater = isQuestionInStudyLaterSet(it);
-    const studyLaterAction = `<button class="btn ghost library-study-later-toggle${savedForLater ? ' is-saved' : ''}" type="button" data-library-index="${idx}" data-study-later-toggle="${escHtml(it.id)}" aria-pressed="${savedForLater}">${savedForLater ? (isStudyLaterSet ? 'Remove' : 'Remove from Study Later') : 'Study Later'}</button>`;
-    tr.innerHTML = `<td class='stat'>${group ? `${number} / ${group.questionIds.length}` : idx + 1}</td><td>${group ? `<div class="library-bowl-context"><strong>${escHtml(group.topic)}</strong></div><p class="library-bowl-clue">${escHtml(it.question)}</p>` : ''}<button class="library-answer-button" type="button" data-library-index="${idx}" data-bowl-topic-id="${escHtml(group?.id || '')}" data-bowl-question-number="${number || ''}">${escHtml(it.answer)}</button></td><td>${escHtml((it.aliases || []).slice(0, 3).join(', '))}</td><td>${escHtml(it.meta?.category || '')}</td><td>${escHtml(getEraName(it.meta?.era || ''))}</td><td>${escHtml(it.meta?.source || '')}</td><td>${studyLaterAction}</td>`;
+    const saved = isQuestionInStudyLaterSet(it);
+    const number = pageStart + row + 1;
+    const preview = it.question.length > 158 ? it.question.slice(0, 155).trimEnd() + '…' : it.question;
+    const checkbox = `<input type="checkbox" data-select-question="${escHtml(it.id)}" aria-label="Select question ${number}"${librarySelection.has(it.id) ? ' checked' : ''}>`;
+    const saveButton = `<button class="btn ghost library-study-later-toggle" type="button" data-library-index="${idx}" data-study-later-toggle="${escHtml(it.id)}" aria-pressed="${saved}">${saved ? (isStudyLaterSet ? 'Remove' : 'Unsave') : 'Save'}</button>`;
+    tr.innerHTML = `<td><label class="library-select">${checkbox}</label></td><td><button class="library-answer-button" type="button" data-reader-index="${idx}">${escHtml(preview)}</button></td><td>${escHtml(it.meta?.category || '')}</td><td>${escHtml(getEraName(it.meta?.era || ''))}</td><td>${saveButton}</td>`;
     tb.appendChild(tr);
     mobileCards.push(mobileRecordCard({
-      eyebrow: group ? `${group.topic} • Question ${number} of ${group.questionIds.length}` : `Question ${idx + 1}`,
-      title: it.answer,
-      pills: [
-        ['Region', it.meta?.category || '—'],
-        ['Era', getEraName(it.meta?.era || '') || '—']
-      ],
-      details: [
-        group ? escHtml(it.question) : '',
-        (it.aliases || []).length ? `Aliases: ${escHtml((it.aliases || []).slice(0, 3).join(', '))}` : 'Aliases: —',
-        it.meta?.source ? `Source: ${escHtml(it.meta.source)}` : ''
-      ],
-      actionHtml: `<button class="btn ghost library-answer-button" type="button" data-library-index="${idx}" data-bowl-topic-id="${escHtml(group?.id || '')}" data-bowl-question-number="${number || ''}">View question</button>${studyLaterAction}`
+      eyebrow: `Question ${number}`, title: preview,
+      pills: [['Region', it.meta?.category], ['Era', getEraName(it.meta?.era || '')]],
+      actionHtml: `<button class="btn ghost" type="button" data-reader-index="${idx}">Read question</button><label class="pill">${checkbox} Select</label>${saveButton}`
     }));
   });
+  if (!matchingEntries.length && !waitingForBank) tb.innerHTML = '<tr><td colspan="5">No questions match. Try a different search or clear the filters.</td></tr>';
   const visibleStart = matchingEntries.length ? pageStart + 1 : 0;
   const visibleEnd = Math.min(pageStart + pageEntries.length, matchingEntries.length);
   const summary = $('lib-pagination-summary');
-  if (summary) summary.textContent = `Showing ${visibleStart.toLocaleString()}–${visibleEnd.toLocaleString()} of ${matchingEntries.length.toLocaleString()} ${thirdQuarterOnly ? 'third-quarter question entries' : 'matching questions'}`;
+  if (summary) summary.textContent = `Showing ${visibleStart.toLocaleString()}–${visibleEnd.toLocaleString()} of ${matchingEntries.length.toLocaleString()} matching questions`;
   const status = $('lib-page-status'); if (status) status.textContent = `Page ${LibraryPage.toLocaleString()} of ${pageCount.toLocaleString()}`;
   const prev = $('lib-page-prev'); if (prev) prev.disabled = LibraryPage <= 1;
   const next = $('lib-page-next'); if (next) next.disabled = LibraryPage >= pageCount;
@@ -6941,57 +7281,89 @@ window.addEventListener('resize', () => {
 });
 
 /********************* Main IHBB question bank *********************/
-async function tryFetchDefault() {
-  // Ensure the default volatile questions exist in memory on startup.
-  if (Array.isArray(Library.sets)) {
-    if (Library.sets.some(s => s.volatile && Array.isArray(s.bowlThirdQuarterGroups) && s.bowlThirdQuarterGroups.length)) {
-      logImport('info', 'startup default load skipped because default set is already loaded', { localSetCount: Library.sets.length });
-      return false;
-    }
-  }
+let startupBankPromise;
+let fullBankPromise;
+let bankVersion = '';
+const NEXT_QUICK_DRILL_KEY = 'ihbb_public_next_drill_v1';
+let fullBankError = false;
+let customStartWaiting = false;
 
-  if (typeof location !== 'undefined' && !location.protocol.startsWith('http')) {
-    logImport('warn', 'default fetch blocked by non-http protocol', { protocol: location.protocol });
-    return false;
+function installBuiltInBank(payload, partial) {
+  const parsed = parseJsonImport(payload, 'IHBB Questions');
+  if (parsed?.type !== 'set') throw new Error('The built-in bank has no valid questions.');
+  const set = parsed.set;
+  const previous = Library.sets.find(existing => existing.id === set.id);
+  const generated = previous?.items.filter(item => item.meta?.source === 'generated') || [];
+  if (generated.length) set.items = mergeQuestionItems(set.items, generated).items;
+  set.partialBank = partial;
+  set.bankTotal = partial ? payload.total : set.items.length;
+  Library.sets = [set, ...Library.sets.filter(existing => existing.id !== set.id)];
+  if (!previous && !ActiveAssignmentLaunch && (!Library.activeSetId || Library.activeSetId === STUDY_LATER_SET_ID)) {
+    Library.activeSetId = set.id;
   }
-  try {
-    logImport('info', 'fetching the built-in question bank');
-    const rj = await fetch('./questions.json', { cache: 'no-cache' });
-    logImport('info', 'questions.json fetch response', { ok: rj.ok, status: rj.status });
-    if (rj.ok) {
-      const obj = await rj.json();
-      const parsed = parseJsonImport(obj, 'IHBB Questions');
-      if (!parsed) { toast('The IHBB question bank could not be loaded.'); return false; }
-      if (parsed.type === 'library') {
-        (parsed.sets || []).forEach(set => ensureSetItemSources(set, 'original'));
-        const retainedSets = Library.sets.filter(set => !set?.volatile && !/IHBB Questions/i.test(String(set?.name || '')));
-        Library.sets = [...parsed.sets, ...retainedSets];
-        Library.activeSetId = parsed.activeSetId || (parsed.sets[0]?.id || null);
-        saveLibrary(); renderLibrarySelectors(); renderLibraryTable(); updateSetMeta();
-        renderWrongBank();
-        return true;
+  renderLibrarySelectors();
+  renderLibraryTable();
+  return set;
+}
+
+function ensureStartupBank() {
+  if (startupBankPromise) return startupBankPromise;
+  startupBankPromise = (async () => {
+    try {
+      const response = await fetch('./questions-start.json', { cache: 'no-cache' });
+      if (!response.ok) throw new Error('Quick-start sample unavailable');
+      const payload = await response.json();
+      bankVersion = payload.version;
+      const cached = safeReadJson(NEXT_QUICK_DRILL_KEY, null);
+      if (cached?.version === bankVersion && cached.bank === payload.id && Array.isArray(cached.items)
+        && cached.items.length >= 10 && cached.items.length <= 40
+        && cached.items.every(item => item?.id && typeof item.question === 'string' && typeof item.answer === 'string')) {
+        payload.items = cached.items;
       }
-      const set = parsed.set;
-      ensureSetItemSources(set, 'original');
-      Library.sets = Library.sets.filter(existing => existing.id !== set.id);
-      Library.sets.unshift(set); Library.activeSetId = set.id;
-      saveLibrary(); renderLibrarySelectors(); renderLibraryTable(); updateSetMeta();
-      renderWrongBank();
-      return true;
+      return installBuiltInBank(payload, true);
+    } catch (error) {
+      // Old deployments and a missing sample can still serve the complete bank.
+      const set = await ensureFullBank();
+      if (!set) startupBankPromise = null;
+      return set;
     }
-  } catch (err) {
-    logImport('error', 'questions.json fetch/parse failed', {
-      name: err?.name,
-      message: err?.message,
-      stack: err?.stack
-    });
-  }
-  toast('The IHBB question bank is unavailable. Refresh the page to try again.');
-  return false;
+  })();
+  return startupBankPromise;
+}
+
+function ensureFullBank() {
+  if (fullBankPromise) return fullBankPromise;
+  fullBankError = false;
+  fullBankPromise = (async () => {
+    try {
+      const response = bankVersion
+        ? await fetch('./questions.json?v=' + encodeURIComponent(bankVersion), { cache: 'force-cache' })
+        : await fetch('./questions.json', { cache: 'no-cache' });
+      if (!response.ok) throw new Error('Question bank unavailable');
+      const publicBank = await response.json();
+      const set = installBuiltInBank(publicBank, false);
+      // Only sample the published payload. Personal and generated sets never enter this device-wide cache.
+      if (bankVersion) {
+        const items = IHBBBowlTopics.mixedQuestions(publicBank, 40);
+        try {
+          localStorage.setItem(NEXT_QUICK_DRILL_KEY, JSON.stringify({version: bankVersion, bank: set.id, items}));
+        } catch { /* The bundled starter remains available when local storage is full. */ }
+      }
+      renderWrongBank();
+      return set;
+    } catch (error) {
+      fullBankPromise = null;
+      fullBankError = true;
+      renderLibraryTable();
+      return null;
+    }
+  })();
+  return fullBankPromise;
 }
 
 /********************* Init *********************/
 (async function init() {
+  const explicitDrill = !ASSIGNMENT_ID && (URL_PARAMS.has('quick') || URL_PARAMS.get('view') === 'library' || URL_PARAMS.has('retrySession'));
   await initStorageScope();
   await ensureCurrentAccountSettings();
   purgeSharedStudyDataLocal();
@@ -7000,7 +7372,7 @@ async function tryFetchDefault() {
   syncAccountSettingsToLegacyStorage();
   saveCoachChatUiPrefs();
   loadAll();
-  const preferredQuestionSetId = Library.activeSetId;
+  const preferredQuestionSetId = explicitDrill ? '' : Library.activeSetId;
   migrateLegacyStudyBookmarks();
   const hadStudyLaterSet = !!getStudyLaterSet();
   ensureStudyLaterSet();
@@ -7020,18 +7392,26 @@ async function tryFetchDefault() {
   renderPresets(); renderLibrarySelectors(); updateFilterRow(); renderSourceChips();
   try { const p = document.querySelector('#lib-cats')?.parentElement; if (p) p.innerHTML = p.innerHTML.replace('Categories:', 'Regions:'); } catch { }
   renderHistory(); renderWrongBank();
+  if (!(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) {
+    if (URL_PARAMS.get('view') === 'library') {
+      navSet('nav-library');
+      SHOW('view-library');
+    }
+    const initialBank = await ensureStartupBank();
+    if (typeof startRequestedQuickDrill === 'function') await startRequestedQuickDrill(initialBank);
+    if (initialBank) {
+      // Give the first drill an opportunity to paint before loading the full browsing index.
+      window.setTimeout(() => { void ensureFullBank(); }, 1200);
+    }
+  }
   await initWrongBankSync();
   backfillLocalSessionsToCloud();
   flushCoachPending();
   await refreshCoachNotebook(false);
-  // Load the built-in bank and the current user's dashboard question sets.
-  if (!(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) {
-    await tryFetchDefault();
-  }
   await loadSavedQuestionSets(preferredQuestionSetId);
   // The Mistake Notebook set lives outside Library.sets, so restore a remembered
   // notebook selection after the bank/saved sets have finished loading.
-  if (isMistakeNotebookSetId(preferredQuestionSetId)
+  if (!explicitDrill && isMistakeNotebookSetId(preferredQuestionSetId)
     && !(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)
     && URL_PARAMS.get('remediation') !== '1') {
     Library.activeSetId = MISTAKE_NOTEBOOK_SET_ID;
@@ -7039,11 +7419,15 @@ async function tryFetchDefault() {
   }
   await hydratePrivateGeneratedQuestions(false);
   await hydrateSharedGeneratedQuestions();
-  if (!BROWSED_SET_ID) applyPendingRemediationPack();
+  if (!BROWSED_SET_ID && !explicitDrill) applyPendingRemediationPack();
   updateSetupOverview();
   renderCoachChatChrome();
-  if (BROWSED_SET_ID) await launchBrowsedQuestionSet();
-  else if (!(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) await applyPendingCoachChatAction();
+  if (URL_PARAMS.has('retrySession')) await launchHistoryFromUrl();
+  else if (BROWSED_SET_ID) await launchBrowsedQuestionSet();
+  else if (!explicitDrill && !(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) await applyPendingCoachChatAction();
+  if (URL_PARAMS.get('pending') === '1' && !resumeGradingSession()) {
+    navSet('nav-review'); SHOW('view-review'); renderHistory();
+  }
   setTimeout(() => { maybeAutoOpenCoachChat('init'); }, 500);
 })();
 
@@ -7055,7 +7439,8 @@ startCountdown = function (sec) {
 };
 
 function startTypingPhase(sec) {
-  const st = $('status'); if (st) st.textContent = `Type your answer (${sec}s)`;
+  const untimed = App.answerMode === 'study';
+  const st = $('status'); if (st) st.textContent = untimed ? 'Study · answer at your pace' : `Type your answer (${sec}s)`;
   App.phase = 'typing';
   App.submitBusy = false;
   const row = $('typing-row'); if (row) row.style.display = 'flex';
@@ -7063,19 +7448,21 @@ function startTypingPhase(sec) {
   if (inp) {
     inp.disabled = false;
     inp.value = '';
-    // Focus inside the Buzz gesture: iOS will not open its keyboard from a timer.
-    inp.focus();
+    // In Study, start at the clue. In Competition, open the keyboard inside the Buzz gesture.
+    if (untimed) $('study-clue')?.focus();
+    else inp.focus();
   }
   const sb = $('btn-submit-answer'); if (sb) sb.disabled = false;
   unlockPracticeAfterGrade();
   const cp = $('btn-copy-answer'); if (cp) cp.disabled = true;
 
-  let t = 10; // fixed 10 seconds
-  const cd = $('countdown'); if (cd) cd.textContent = `${t}`;
+  let t = sec;
+  const cd = $('countdown'); if (cd) cd.textContent = untimed ? '' : String(t);
   setPracticeButtons({ buzz: false, next: false, right: false, wrong: false, replay: false, alias: false, flag: false });
   schedulePracticeViewportFit();
 
   if (App._cdIv) { clearInterval(App._cdIv); App._cdIv = null; }
+  if (untimed) return;
   const iv = setInterval(() => {
     t--;
     if (Settings.cueTicks) beep(660, 0.06);
@@ -7092,250 +7479,405 @@ function startTypingPhase(sec) {
   App._cdIv = iv;
 }
 
+const gradeRequests = new Map();
+const unsavedGrades = new Map();
+const handedOffGrades = new Set();
+const homeworkReceipts = new Map();
+function trackGradeReceipt(sessionId, request) {
+  if (!homeworkReceipts.has(sessionId)) homeworkReceipts.set(sessionId, new Set());
+  const receipts = homeworkReceipts.get(sessionId);
+  receipts.add(request);
+  const release = () => {
+    receipts.delete(request);
+    if (!receipts.size) homeworkReceipts.delete(sessionId);
+  };
+  request.then(release, release);
+}
+async function waitForGradeReceipts(sessionId) {
+  const receipts = homeworkReceipts.get(sessionId);
+  if (!receipts?.size) return;
+  let timer;
+  try {
+    await Promise.race([Promise.allSettled([...receipts]), new Promise(resolve => { timer = setTimeout(resolve, 4000); })]);
+  } finally { clearTimeout(timer); }
+}
+
+function gradeStoragePrefix() {
+  return scopedStorageKey('ihbb_pending_grades') + ':';
+}
+function getPendingGradeAttempt(id) {
+  const key = gradeStoragePrefix() + id;
+  return unsavedGrades.get(key) || safeReadJson(key, null);
+}
+function getPendingGradeAttempts() {
+  const prefix = gradeStoragePrefix();
+  const entries = new Map();
+  for (const key of localStorageKeys().filter(key => key.startsWith(prefix))) {
+    const attempt = safeReadJson(key, null);
+    if (attempt?.client_attempt_id) entries.set(key, attempt);
+  }
+  for (const [key, attempt] of unsavedGrades) {
+    if (key.startsWith(prefix)) entries.set(key, attempt);
+  }
+  return [...entries.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+function saveGradeForReview(attempt) {
+  const key = gradeStoragePrefix() + attempt.client_attempt_id;
+  try {
+    localStorage.setItem(key, JSON.stringify(attempt));
+    unsavedGrades.delete(key);
+    return true;
+  } catch {
+    unsavedGrades.set(key, attempt);
+    return false;
+  }
+}
+function removePendingGrade(id) {
+  const key = gradeStoragePrefix() + id;
+  unsavedGrades.delete(key);
+  try { localStorage.removeItem(key); } catch { /* unavailable storage */ }
+}
+function handoffAssignmentGradesToTeacher(assignmentId, sessionId) {
+  if (App.sessionId === sessionId) {
+    for (const details of App.attemptDetails) {
+      if (details?.client_attempt_id && gradeRequests.has(details.client_attempt_id)) handedOffGrades.add(details.client_attempt_id);
+    }
+  }
+  for (const attempt of getPendingGradeAttempts()) {
+    if (attempt.assignment_id === assignmentId && attempt.client_session_id === sessionId) {
+      handedOffGrades.add(attempt.client_attempt_id);
+      removePendingGrade(attempt.client_attempt_id);
+    }
+  }
+}
+function gradeDetails(attempt) {
+  return {
+    client_attempt_id: attempt.client_attempt_id,
+    status: attempt.status,
+    reason: attempt.reason,
+    failure_code: attempt.failure_code || '',
+    review_requested: !!attempt.review_requested
+  };
+}
+function gradeAttemptIsVisible(attempt) {
+  return App.sessionId === attempt.client_session_id && App.i === attempt.index
+    && App.attemptDetails[App.i]?.client_attempt_id === attempt.client_attempt_id
+    && App.phase === 'graded' && !!$('view-practice')?.classList.contains('active');
+}
+function gradePayload(attempt) {
+  return {
+    mode: attempt.assignment_id ? 'homework' : 'practice',
+    assignment_id: attempt.official ? attempt.assignment_id : undefined,
+    client_attempt_id: attempt.client_attempt_id, question_id: attempt.question_id,
+    question: attempt.question_text, expected: attempt.expected_answer,
+    aliases: attempt.aliases, instructions: attempt.instructions,
+    user_answer: attempt.user_answer, strict: attempt.strict, meta: attempt.meta,
+    coach_enabled: false
+  };
+}
+function saveUpdatedGrade(attempt, correct) {
+  const details = gradeDetails(attempt);
+  const index = attempt.index;
+  if (App.sessionId === attempt.client_session_id && App.attemptDetails[index]?.client_attempt_id === attempt.client_attempt_id) {
+    App.resultsCorrect[index] = correct;
+    App.attemptDetails[index] = details;
+    App.correct = App.resultsCorrect.filter(value => value === true).length;
+    saveAssignmentProgress();
+    updateHeader();
+  } else if (attempt.assignment_id) {
+    const saved = AssignmentProgress.read(StorageScopeUserId, attempt.assignment_id, attempt.retry_mode);
+    if (saved?.sessionId === attempt.client_session_id && saved.details?.[index]?.client_attempt_id === attempt.client_attempt_id) {
+      saved.results[index] = correct;
+      saved.details[index] = details;
+      AssignmentProgress.save(StorageScopeUserId, attempt.assignment_id, attempt.retry_mode, saved);
+    }
+  }
+  const history = safeReadJson(KEY_SESS, []);
+  const record = history.find(row => row.sid === attempt.client_session_id);
+  if (record?.meta?.[index]?.client_attempt_id === attempt.client_attempt_id) {
+    record.results[index] = correct;
+    Object.assign(record.meta[index], details);
+    record.total = record.results.filter(value => typeof value === 'boolean').length;
+    record.correct = record.results.filter(value => value === true).length;
+    record.acc = record.total ? Math.round(100 * record.correct / record.total) : 0;
+    setJsonSafe(KEY_SESS, history);
+    syncSessionRecord(record);
+  } else if (typeof correct === 'boolean' && !record && !attempt.assignment_id &&
+      (App.sessionId !== attempt.client_session_id || App.phase === 'idle')) {
+    // The page was closed before this drill reached Session Review. Keep its recovered ruling in history.
+    const sid = 'recovered_' + attempt.client_attempt_id;
+    const recovered = {
+      sid, ts: Date.parse(attempt.created_at), total: 1, correct: Number(correct), acc: correct ? 100 : 0,
+      dur: 0, buzz: [], items: [attempt.question_id], results: [correct],
+      meta: [{...attempt.meta, ...details, activity_type:'practice', set_title:'Recovered practice answer',
+        question_text:attempt.question_text, expected_answer:attempt.expected_answer, user_answer:attempt.user_answer,
+        aliases:attempt.aliases, instructions:attempt.instructions}]
+    };
+    setJsonSafe(KEY_SESS, [recovered, ...history.filter(row => row.sid !== sid)].slice(0,200));
+    syncSessionRecord(recovered);
+  }
+}
+function rememberGradingSession(attempt) {
+  // Assignment checkpoints already own homework. Save only the active solo drill for this sign-in round trip.
+  if (attempt.assignment_id || !gradeAttemptIsVisible(attempt)) return;
+  const state = {
+    id: App.sessionId, index: App.i, items: App.order.map(index => App.pool[index]),
+    results: App.resultsCorrect, answers: App.submittedAnswers, details: App.attemptDetails,
+    buzz: App.sessionBuzzTimes, elapsed: performance.now() - App.startTs,
+    mode: App.answerMode, setId: App.sessionSetId, title: App.sessionSetTitle,
+    topic: App.sessionBowlTopic, attemptId: attempt.client_attempt_id
+  };
+  try { sessionStorage.setItem(scopedStorageKey('ihbb_grade_return'), JSON.stringify(state)); } catch { /* The pending answer is still in the review journal. */ }
+}
+function resumeGradingSession() {
+  const key = scopedStorageKey('ihbb_grade_return');
+  let saved;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(key));
+    sessionStorage.removeItem(key);
+  } catch { return false; }
+  const attempt = getPendingGradeAttempts().find(row => row.client_attempt_id === saved?.attemptId);
+  if (!attempt || !saved?.items?.[saved.index] || saved.id !== attempt.client_session_id) return false;
+  App.sessionId = saved.id; App.pool = saved.items; App.order = saved.items.map((_, index) => index);
+  App.i = saved.index; App.curItem = App.pool[App.i]; App.phase = 'graded'; App.submitBusy = false;
+  App.resultsCorrect = saved.results; App.submittedAnswers = saved.answers;
+  App.attemptDetails = saved.details; App.sessionBuzzTimes = saved.buzz; App.correct = saved.results.filter(v => v === true).length;
+  App.answerMode = saved.mode; App.sessionSetId = saved.setId; App.sessionSetTitle = saved.title;
+  App.sessionBowlTopic = saved.topic; App.startTs = performance.now() - saved.elapsed;
+  $('view-practice').dataset.answerMode = App.answerMode;
+  renderPracticeBowlTopic(); navSet('nav-practice'); SHOW('view-practice');
+  finishMark(null); void retryPendingGrade(attempt.client_attempt_id);
+  return true;
+}
+function resolveSoloPendingGrade(id, correct) {
+  const attempt = getPendingGradeAttempt(id);
+  if (!attempt || attempt.official || attempt.assignment_id || typeof correct !== 'boolean') return;
+  const reason = correct ? 'You accepted this answer in solo practice.' : 'You marked this answer missed in solo practice.';
+  if ($('view-review')?.classList.contains('active')) $('review-resolution').textContent = reason;
+  return applyGradeRuling(attempt, {correct, source:'self_review', reason});
+}
+function appendSoloRulingControls(panel, attempt) {
+  if (attempt.assignment_id || attempt.official || attempt.status !== 'pending') return;
+  const choices = document.createElement('details');
+  choices.className = 'solo-ruling';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Review this answer myself';
+  choices.append(summary);
+  for (const [label, correct] of [['Count as correct', true], ['Mark missed', false]]) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'btn ghost'; button.textContent = label;
+    button.addEventListener('click', () => resolveSoloPendingGrade(attempt.client_attempt_id, correct));
+    choices.append(button);
+  }
+  panel.append(choices);
+}
+function renderGradeVerdict(attempt, checking = false) {
+  const status = $('status'), panel = $('answer');
+  if (!panel || !status) return;
+  const pending = attempt.status === 'pending';
+  panel.dataset.status = checking ? 'checking' : attempt.status;
+  status.textContent = checking ? 'Checking your answer…' : pending ? 'Pending review' : attempt.status === 'correct' ? 'Correct' : 'Incorrect';
+  panel.replaceChildren();
+  for (const [label, value] of [['Your answer', attempt.user_answer || '(No answer)'], ['Accepted answer', attempt.expected_answer]]) {
+    const line = document.createElement('div'), heading = document.createElement('strong');
+    line.className = 'ruling-answer-pair';
+    heading.textContent = label + ': ';
+    const text = document.createElement('span'); text.textContent = value;
+    line.append(heading, text);
+    panel.append(line);
+  }
+  const reason = document.createElement('p');
+  reason.textContent = checking ? 'You can continue while this answer is checked.' : attempt.reason;
+  panel.append(reason);
+  const addButton = (label, callback) => {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'btn ghost'; button.textContent = label;
+    button.addEventListener('click', callback); panel.append(button);
+  };
+  if (checking) { appendSoloRulingControls(panel, attempt); return; }
+  if (pending) {
+    const notice = document.createElement('p');
+    const saved = !unsavedGrades.has(gradeStoragePrefix() + attempt.client_attempt_id);
+    notice.textContent = saved ? 'Saved for review. This answer is excluded from your score.' : 'Browser storage is full. Keep this page open to review your answer.';
+    panel.append(notice);
+    if (['AUTH_REQUIRED','AUTH_UNAVAILABLE'].includes(attempt.failure_code)) {
+      const signIn = document.createElement('a');
+      signIn.className = 'btn ghost';
+      signIn.href = 'login.html?resume=grading' + (attempt.assignment_id ? '&assignment=' + encodeURIComponent(attempt.assignment_id) : '');
+      signIn.textContent = 'Sign in and resume';
+      signIn.addEventListener('click', () => rememberGradingSession(attempt));
+      panel.append(signIn);
+    }
+    addButton('Retry grading', () => void retryPendingGrade(attempt.client_attempt_id));
+    appendSoloRulingControls(panel, attempt);
+  }
+  if (attempt.official && attempt.status !== 'correct') {
+    if (attempt.review_requested) {
+      const note = document.createElement('p'); note.textContent = 'Included for teacher review when you submit this assignment.'; panel.append(note);
+    } else addButton('Request teacher review', () => {
+      clearTimeout(App.advanceTimer);
+      attempt.review_requested = true;
+      if (pending) saveGradeForReview(attempt);
+      saveUpdatedGrade(attempt, pending ? null : false);
+      renderGradeVerdict(attempt);
+    });
+  } else if (!attempt.assignment_id && attempt.status === 'incorrect') {
+    addButton('Review ruling', () => {
+      clearTimeout(App.advanceTimer);
+      const confirm = document.createElement('button');
+      confirm.className = 'btn ghost'; confirm.type = 'button';
+      confirm.textContent = 'Count as correct in my practice score';
+      confirm.onclick = () => {
+        removeCorrectedPracticeMiss(attempt);
+        applyGradeRuling(attempt, {correct: true, reason: 'You reviewed this answer and accepted it in practice.', source:'self_review'});
+      };
+      panel.lastElementChild.replaceWith(confirm);
+    });
+  }
+}
+function removeCorrectedPracticeMiss(attempt) {
+  const srs = getSRS();
+  if (srs[attempt.question_id]?.client_attempt_id === attempt.client_attempt_id) {
+    delete srs[attempt.question_id]; setSRS(srs); syncWrongIdsDelete([attempt.question_id]);
+  }
+  setCoachLocal(getCoachLocal().filter(row => row.client_attempt_id !== attempt.client_attempt_id));
+  removeCoachPending(attempt.client_attempt_id);
+  queueCoachSync(async (sb, userId) => {
+    const {error} = await sb.from(COACH_SYNC_TABLE).update({correct:true}).eq('user_id', userId).eq('client_attempt_id', attempt.client_attempt_id);
+    if (error) throw error;
+  });
+}
+function recordConfirmedMiss(attempt, result, item) {
+  srsAddWrong(item, attempt);
+  const quick = fallbackCoachForItem(item, false, result.reason, attempt.user_answer);
+  const record = {
+    client_attempt_id: attempt.client_attempt_id, client_session_id: attempt.client_session_id,
+    assignment_id: attempt.assignment_id, question_id: item.id, question_text: item.question,
+    expected_answer: item.answer, user_answer: attempt.user_answer, correct: false,
+    reason: result.reason, coach: quick, category: item.meta?.category || '',
+    era: item.meta?.era || '', source: item.meta?.source || '', focus_topic: quick.study_focus?.topic || '',
+    mastered: false, mastered_at: null, created_at: attempt.created_at
+  };
+  upsertCoachLocal(record); syncCoachAttempt(record);
+  if (gradeAttemptIsVisible(attempt)) {
+    renderCoachCard(quick);
+    const focus = quick.study_focus || {};
+    CoachChat.recentIncorrect = {
+      key: [focus.region, focus.era, focus.topic].filter(Boolean).join('|'),
+      title: buildFocusTitle(focus) || 'Recent miss', region: focus.region || '',
+      era: focus.era || '', topic: focus.topic || '', reason: quick.summary || result.reason,
+      attemptId: attempt.client_attempt_id, ts: Date.now()
+    };
+    maybeAutoOpenCoachChat('miss');
+  }
+  if (result.source === 'self_review' || isExplicitNoAttemptAnswer(attempt.user_answer, {allowBlank: true})) return;
+  const scope = StorageScopeUserId;
+  void IHBBSecurity.requestGrade(window.supabaseClient, {
+    ...gradePayload(attempt), coach_enabled: true, coach_only: true,
+    coach_depth: 'full', correct: false, reason: result.reason
+  }).then(data => {
+    const current = getCoachLocal().find(row => row.client_attempt_id === attempt.client_attempt_id);
+    if (scope !== StorageScopeUserId || !current || data.source === 'fallback' || !data.coach) return;
+    current.coach = normalizeCoach(data.coach, item, false, result.reason);
+    current.focus_topic = current.coach.study_focus?.topic || '';
+    upsertCoachLocal(current); syncCoachAttempt(current);
+    if (gradeAttemptIsVisible(attempt)) renderCoachCard(current.coach);
+  }).catch(() => { /* The quick lesson is already saved. */ });
+}
+function applyGradeRuling(attempt, result) {
+  const correct = typeof result.correct === 'boolean' ? result.correct : null;
+  attempt.status = correct === null ? 'pending' : correct ? 'correct' : 'incorrect';
+  attempt.failure_code = result.fallback_code || '';
+  attempt.reason = correct === null ? IHBBSecurity.gradeRecovery(attempt.failure_code) : result.reason || (correct ? 'Answer accepted.' : 'The submitted answer differs from the answer key.');
+  if (correct === null && attempt.official) attempt.review_requested = true;
+  if (correct === null) saveGradeForReview(attempt);
+  saveUpdatedGrade(attempt, correct);
+  if (correct !== null) removePendingGrade(attempt.client_attempt_id);
+  if (gradeAttemptIsVisible(attempt)) {
+    renderGradeVerdict(attempt);
+    if (correct !== null) {
+      clearCoachCard();
+      playFeedbackCue(correct ? 'correct' : 'wrong');
+      speakOnce('Standard answer: ' + attempt.expected_answer, curVoice(), rate(), 1.0, 12000);
+    }
+    App.submitBusy = false;
+    finishMark(correct);
+  }
+  const item = { id: attempt.question_id, question: attempt.question_text, answer: attempt.expected_answer, aliases: attempt.aliases, meta: attempt.meta };
+  if (correct === false) recordConfirmedMiss(attempt, result, item);
+  if (correct === true && attempt.notebook) srsMark(item.id, true);
+  if ($('view-review')?.classList.contains('active')) { renderHistory(); renderWrongBank(); drawCharts(); }
+  return {status: attempt.status, reason: attempt.reason};
+}
+function requestAttemptRuling(attempt) {
+  const id = attempt.client_attempt_id;
+  if (gradeRequests.has(id)) return gradeRequests.get(id);
+  const scope = StorageScopeUserId;
+  const task = (async () => {
+    let result;
+    try {
+      result = await IHBBSecurity.requestGrade(window.supabaseClient, gradePayload(attempt));
+      // Accept only an affirmative, definitive legacy fallback; a failed match is inconclusive.
+      if (result.source === 'fallback' && result.correct === false && !result.status) result = {...result, correct: null};
+    } catch (error) {
+      result = {correct: null, fallback_code: error.code || 'PROVIDER_NETWORK'};
+    }
+    if (scope !== StorageScopeUserId || handedOffGrades.delete(id)) return {status:'pending', reason:'Awaiting review.'};
+    // A private self-ruling or an earlier retry may have settled this exact attempt while the request was in flight.
+    if (!getPendingGradeAttempt(id)) return {status:'resolved', reason:'The saved ruling is already recorded.'};
+    return applyGradeRuling(attempt, result);
+  })();
+  gradeRequests.set(id, task);
+  if (attempt.official) trackGradeReceipt(attempt.client_session_id, task);
+  return task.finally(() => gradeRequests.delete(id));
+}
+async function retryPendingGrade(id) {
+  const attempt = getPendingGradeAttempt(id);
+  if (!attempt) return {status:'resolved', reason:'This saved answer has already been reviewed.'};
+  if (gradeAttemptIsVisible(attempt)) renderGradeVerdict(attempt, true);
+  return requestAttemptRuling(attempt);
+}
 async function submitAnswer(auto = false) {
-  if (App.submitBusy) return;
-  if (App.phase !== 'typing') return;
+  if (App.submitBusy || App.phase !== 'typing') return;
   App.submitBusy = true;
   if (!auto) playFeedbackCue('submit');
   if (App._cdIv) { clearInterval(App._cdIv); App._cdIv = null; }
-  const row = $('typing-row'); if (row) row.style.display = 'none';
-  const inputEl = $('user-answer');
-  const submitBtn = $('btn-submit-answer');
-  if (inputEl) inputEl.disabled = true;
-  if (submitBtn) submitBtn.disabled = true;
-  lockPracticeDuringGrade();
-  const userAns = (inputEl && inputEl.value) || '';
-
-  const item = App.curItem || { question: '', answer: '', aliases: [] };
-  App.phase = 'grading';
-  const st = $('status'); if (st) st.textContent = 'Grading...';
-  const ans = $('answer'); if (ans) ans.textContent = 'Grading...';
-  clearCoachCard();
-  schedulePracticeViewportFit();
-  const clientAttemptId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-  // Fallback matcher
-  const normalize = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const basicMatch = (u, gold, aliases) => {
-    const nu = normalize(u), ng = normalize(gold);
-    if (nu && nu === ng) return true;
-    for (const a of (aliases || [])) if (nu === normalize(a)) return true;
-    return false;
+  const item = App.curItem;
+  const input = $('user-answer');
+  const answer = input?.value || '';
+  const entry = $('typing-row'); if (entry) entry.style.display = 'none';
+  if (input) input.disabled = true;
+  const submit = $('btn-submit-answer'); if (submit) submit.disabled = true;
+  const timer = $('countdown'); if (timer) timer.textContent = '';
+  const attempt = {
+    client_attempt_id: 'att_' + uid(), client_session_id: App.sessionId, index: App.i,
+    assignment_id: AssignmentSessionActive ? ASSIGNMENT_ID : '',
+    retry_mode: AssignmentSessionActive ? ActiveAssignmentLaunch.retryMode : '',
+    official: AssignmentSessionActive && ActiveAssignmentLaunch.retryMode === 'first',
+    notebook: isWrongBankPracticeEnabled(), question_id: item.id,
+    question_text: item.question, expected_answer: item.answer, user_answer: answer,
+    aliases: item.aliases || [], instructions: item.instructions || item.answer_instructions || [], meta: item.meta || {},
+    strict: !!Settings.strict, status: 'pending', reason:'Awaiting a ruling.', created_at: new Date().toISOString()
   };
-
-  const skipDeepSeekForNoAttempt = isExplicitNoAttemptAnswer(userAns, { allowBlank: true });
-  const coachLoadingText = skipDeepSeekForNoAttempt
-    ? 'No attempt submitted — building a quick study note...'
-    : 'Incorrect — building your coach micro-lesson...';
-  let correct = false;
-  let reason = '';
-  let localGrade = false;
-  try {
-    if (skipDeepSeekForNoAttempt) {
-      correct = false;
-      reason = 'No attempt submitted.';
-    } else {
-      const data = await IHBBSecurity.requestGrade(window.supabaseClient, {
-        question: item.question,
-        question_id: item.id,
-        expected: item.answer,
-        aliases: item.aliases || [],
-        answer: userAns,
-        user_answer: userAns,
-        strict: !!Settings.strict,
-        client_attempt_id: clientAttemptId,
-        coach_enabled: false,
-        meta: {
-          category: item.meta?.category || '',
-          era: item.meta?.era || '',
-          source: item.meta?.source || ''
-        }
-      }, {
-        onRetry: () => {
-          if (st) st.textContent = 'Connection interrupted — retrying AI grading...';
-          if (ans) ans.textContent = 'Reconnecting to AI grading. Keeping your submitted answer while we retry.';
-        }
-      });
-      correct = data.correct;
-      localGrade = data.source === 'fallback';
-      reason = localGrade ? 'AI grading unavailable; used local answer matching.' : (data.reason || '');
-    }
-  } catch (e) {
-    localGrade = true;
-    reason = e.code === 'AUTH_REQUIRED' ? 'Please sign in again for AI grading; used local answer matching.'
-      : e.code === 'QUOTA_EXCEEDED' ? 'AI request limit reached; used local answer matching.'
-      : 'AI grading unavailable after retrying; used local answer matching.';
-    correct = basicMatch(userAns, item.answer, item.aliases);
+  App.phase = 'graded';
+  App.submittedAnswers[App.i] = answer;
+  App.resultsCorrect[App.i] = null;
+  App.sessionBuzzTimes[App.i] = App.buzzAt || 0;
+  App.attemptDetails[App.i] = gradeDetails(attempt);
+  saveGradeForReview(attempt);
+  const local = IHBBAnswerJudge.judgeAnswer(answer, item.answer, attempt.aliases, attempt.instructions);
+  if (typeof local.correct === 'boolean') {
+    if (attempt.official) {
+      // The server independently verifies homework. A receipt can be written while the student continues.
+      trackGradeReceipt(attempt.client_session_id, IHBBSecurity.requestGrade(window.supabaseClient, gradePayload(attempt)));
+    } else IHBBSecurity.recordGradeMetric(window.supabaseClient, gradePayload(attempt), local, 0);
+    applyGradeRuling(attempt, local);
+    return;
   }
-  const quickCoach = fallbackCoachForItem(item, correct, reason, userAns);
-  App.submittedAnswers.push(String(userAns || ''));
-
-  // Reveal canonical answer and finalize
-  const ansText = Settings.strict ? `标准答案：${item.answer}` : `标准答案：${item.answer}${(item.aliases?.length ? `  (aliases: ${item.aliases.slice(0, 3).join(', ')})` : '')}`;
-  if (ans) {
-    const verdictLine = ansText + (reason ? `  — ${correct ? '✓' : '✗'} ${reason}` : `  — ${correct ? '✓' : '✗'}`);
-    const typoNote = correct && isAcceptedDespiteTypo(reason)
-      ? '<div class="muted" style="margin-top:4px;">Accepted despite typo. The intended answer was clear.</div>'
-      : '';
-    ans.innerHTML = `<div>${escHtml(verdictLine)}</div>${typoNote}`;
-  }
-  const coachEl = $('coach-card');
-  if (coachEl) {
-    if (correct) {
-      try { delete coachEl.dataset.attempt; } catch { /* noop */ }
-    } else {
-      coachEl.dataset.attempt = clientAttemptId;
-    }
-  }
-  if (correct) {
-    App.phase = 'graded';
-    if (st) st.textContent = localGrade ? 'Correct (local answer match).' : 'Correct.';
-    clearCoachCard();
-  } else {
-    App.phase = 'coach-loading';
-    if (st) st.textContent = coachLoadingText;
-    const loadingCoach = normalizeCoach({
-      summary: skipDeepSeekForNoAttempt
-        ? 'No attempt submitted. Preparing a quick study note without AI grading...'
-        : 'Incorrect. Preparing personalized coaching...',
-      error_diagnosis: skipDeepSeekForNoAttempt
-        ? 'This answer was marked as a no-attempt and skipped AI grading.'
-        : 'Analyzing your answer against the expected concept...',
-      overlap_explainer: skipDeepSeekForNoAttempt
-        ? 'Preparing a concise explanation so you can study the right concept immediately.'
-        : 'Preparing a focused misconception breakdown...',
-      explanation_bullets: [
-        skipDeepSeekForNoAttempt
-          ? 'The response matched a no-attempt phrase, so AI grading was skipped.'
-          : 'Grading is complete and the coach is now building a personalized explanation.',
-        skipDeepSeekForNoAttempt
-          ? 'You will still get a study note anchored to the accepted answer.'
-          : 'This lesson will compare your answer directly against the accepted answer.',
-        'High-value facts and clue anchors are being assembled now.'
-      ],
-      related_facts: ['Collecting supporting facts for this answer.', 'Building timeline and region anchors.'],
-      key_clues: ['Reviewing clues that disambiguate this question.', 'Generating timeline and region anchors.'],
-      study_tip: 'Preparing your next study move...',
-      canonical_answer: canonicalAnswerText(item.answer),
-      wiki_link: coachWikiLinkForAnswer(item.answer),
-      study_focus: {
-        region: item.meta?.category || 'World',
-        era: item.meta?.era || '',
-        topic: topicFromQuestion(item.question),
-        icon: iconForStudyFocus(item.meta?.category || 'World', topicFromQuestion(item.question))
-      },
-      confidence: 'low'
-    }, item, correct, reason);
-    renderCoachCard(loadingCoach);
-  }
-  speakOnce(`Standard answer: ${item.answer}`, curVoice(), rate(), 1.0, 12000);
-
-  if (correct) {
-    playFeedbackCue('correct');
-    App.correct++; App.resultsCorrect.push(true);
-    App.sessionBuzzTimes.push(App.buzzAt || 0);
-    App.submitBusy = false;
-    finishMark(true);
-  } else {
-    playFeedbackCue('wrong');
-    srsAddWrong(item); App.resultsCorrect.push(false);
-    App.sessionBuzzTimes.push(App.buzzAt || 0);
-  }
-
-  saveAssignmentProgress();
-
-  // Wrong answers get a second, separate coach request after grading is already returned.
-  if (!correct) {
-    const coachRecord = {
-      client_attempt_id: clientAttemptId,
-      client_session_id: String(App.sessionId || ''),
-      question_id: String(item.id || ''),
-      question_text: String(item.question || ''),
-      expected_answer: String(item.answer || ''),
-      user_answer: String(userAns || ''),
-      correct: false,
-      reason: String(reason || ''),
-      coach: quickCoach,
-      category: String(item.meta?.category || ''),
-      era: String(item.meta?.era || ''),
-      source: String(item.meta?.source || ''),
-      focus_topic: String(quickCoach?.study_focus?.topic || ''),
-      mastered: false,
-      mastered_at: null,
-      created_at: new Date().toISOString()
-    };
-    upsertCoachLocal(coachRecord);
-    syncCoachAttempt(coachRecord);
-    const finalizeIncorrectCoach = (finalCoach, statusText) => {
-      coachRecord.coach = finalCoach;
-      coachRecord.focus_topic = String(finalCoach?.study_focus?.topic || '');
-      upsertCoachLocal(coachRecord);
-      syncCoachAttempt(coachRecord);
-      const focus = finalCoach?.study_focus || {};
-      const recentTitle = buildFocusTitle(focus) || 'Recent miss';
-      CoachChat.recentIncorrect = {
-        key: [focus.region, focus.era, focus.topic].filter(Boolean).join('|'),
-        title: recentTitle,
-        region: String(focus.region || item.meta?.category || '').trim(),
-        era: String(focus.era || item.meta?.era || '').trim(),
-        topic: String(focus.topic || '').trim(),
-        reason: String(finalCoach?.summary || finalCoach?.study_tip || reason || '').trim(),
-        attemptId: clientAttemptId,
-        ts: Date.now()
-      };
-      const liveCoachEl = $('coach-card');
-      if (liveCoachEl && liveCoachEl.dataset.attempt === clientAttemptId) {
-        renderCoachCard(finalCoach);
-      }
-      App.phase = 'graded';
-      if (st) st.textContent = statusText;
-      App.submitBusy = false;
-      renderCoachChatChrome();
-      finishMark(false);
-      maybeAutoOpenCoachChat('miss');
-    };
-    const fetchCoachAsync = async () => {
-      if (skipDeepSeekForNoAttempt || localGrade) {
-        const fallback = fallbackCoachForItem(item, false, reason || 'No attempt submitted.', userAns);
-        finalizeIncorrectCoach(fallback, localGrade
-          ? 'Incorrect (local answer match) — quick coaching ready.'
-          : 'No attempt submitted — quick coaching ready.');
-        return;
-      }
-      try {
-        const coachData = await IHBBSecurity.requestGrade(window.supabaseClient, {
-          question: item.question,
-          question_id: item.id,
-          expected: item.answer,
-          expected_answer: item.answer,
-          aliases: item.aliases || [],
-          answer: userAns,
-          user_answer: userAns,
-          strict: !!Settings.strict,
-          coach_enabled: true,
-          coach_only: true,
-          coach_depth: 'full',
-          correct: !!correct,
-          reason: String(reason || ''),
-          client_attempt_id: clientAttemptId,
-          meta: {
-            category: item.meta?.category || '',
-            era: item.meta?.era || '',
-            source: item.meta?.source || ''
-          }
-        }, {
-          onRetry: () => { if (st) st.textContent = 'Connection interrupted — retrying your coach lesson...'; }
-        });
-        if (coachData.source === 'fallback' || !coachData.coach) throw new Error('Coach unavailable.');
-        const finalCoach = normalizeCoach(coachData?.coach, item, correct, reason);
-        finalizeIncorrectCoach(finalCoach, 'Incorrect — coach lesson ready.');
-      } catch (err) {
-        const fallback = fallbackCoachForItem(item, correct, reason || 'Coach unavailable.', userAns);
-        finalizeIncorrectCoach(fallback, 'Incorrect — quick coaching shown (network issue).');
-      }
-    };
-    void fetchCoachAsync();
-  }
+  App.submitBusy = false;
+  renderGradeVerdict(attempt, true);
+  finishMark(null);
+  await requestAttemptRuling(attempt);
 }
 
 // Hook up UI for manual submit (optional early submit)
@@ -7371,6 +7913,7 @@ try {
     // Auto-start the session after a short delay (DOM needs to be ready)
     setTimeout(() => {
       ActiveAssignmentLaunch = launch;
+      if (launch.retryMode === 'first' && $('user-answer')) $('user-answer').maxLength = 500;
       $('btn-save-assignment').hidden = false;
       const saved = AssignmentProgress.read(StorageScopeUserId, assignId, launch.retryMode);
       if (AssignmentProgress.matches(saved, launch.items)) {
@@ -7398,6 +7941,23 @@ try {
 
   })();
 
+  function showSubmissionStatus(message, retry) {
+    const view = $('view-review');
+    if (!view) return;
+    view.querySelector('[data-submission-status]')?.remove();
+    const box = document.createElement('div'); box.className = 'card';
+    box.dataset.submissionStatus = 'true';
+    const notice = document.createElement('p'); notice.setAttribute('role', 'status'); notice.textContent = message;
+    const back = document.createElement('a'); back.href = 'student.html?tab=assignments';
+    back.className = 'btn ghost'; back.textContent = 'Back to assignments';
+    box.append(notice, back);
+    if (retry) {
+      const button = document.createElement('button'); button.className = 'btn pri'; button.textContent = 'Retry submission';
+      button.onclick = () => { button.disabled = true; retry(); }; box.append(button);
+    }
+    view.prepend(box);
+  }
+
   async function submitAssignmentScore(aId, total) {
     if (window._assignmentSubmitted) return;
     window._assignmentSubmitted = true;
@@ -7407,10 +7967,10 @@ try {
       if (!session) throw new Error('Please sign in again');
       const retryMode = String(activeAssignmentData?.retryMode || 'first').trim().toLowerCase();
       const itemIds = App.order.map(i => App.pool[i]?.id).filter(Boolean);
-      const missedIds = itemIds.filter((id, index) => !App.resultsCorrect[index]);
+      const missedIds = itemIds.filter((id, index) => App.resultsCorrect[index] === false);
       const missedItems = App.order
-        .map((poolIndex, index) => ({ item: App.pool[poolIndex], correct: !!App.resultsCorrect[index] }))
-        .filter(row => row.item && !row.correct)
+        .map((poolIndex, index) => ({ item: App.pool[poolIndex], correct: App.resultsCorrect[index] }))
+        .filter(row => row.item && row.correct === false)
         .map(row => ({
           id: row.item.id || '',
           question: row.item.question || '',
@@ -7445,28 +8005,43 @@ try {
         AssignmentSessionActive = false;
         AssignmentProgress.remove(StorageScopeUserId, aId, retryMode);
         if (launchStorageKey) localStorage.removeItem(launchStorageKey);
-        toast('Practice retry saved. Your teacher still sees the original score.');
-        setTimeout(() => { window.location.href = 'student.html'; }, 2500);
+        renderHistory();
+        showSubmissionStatus('Practice retry saved. Your original homework score is preserved.');
         return;
       }
+      await waitForGradeReceipts(App.sessionId);
       const attempts = App.order.map((poolIndex, index) => ({
         question_id: String(App.pool[poolIndex]?.id || ''),
         answer: String(App.submittedAnswers[index] || ''),
+        client_attempt_id: App.attemptDetails?.[index]?.client_attempt_id || '',
+        review_requested: App.resultsCorrect[index] === null || App.attemptDetails?.[index]?.review_requested === true,
         buzz_seconds: Number(App.sessionBuzzTimes[index]) > 0 ? Number(App.sessionBuzzTimes[index]) : null
       }));
-      const { error } = await window.supabaseClient.rpc('submit_assignment_attempts', {
+      const { data: submission, error } = await window.supabaseClient.rpc('submit_assignment_attempts', {
         p_assignment_id: aId,
         p_attempts: attempts
       });
       if (error) throw error;
+      if (!submission?.assignment_id) throw new Error('The server did not confirm the submission.');
       AssignmentSessionActive = false;
       AssignmentProgress.remove(StorageScopeUserId, aId, retryMode);
       if (launchStorageKey) localStorage.removeItem(launchStorageKey);
-      toast('Assignment score submitted. Returning to dashboard...');
-      setTimeout(() => { window.location.href = 'student.html'; }, 2500);
+      handoffAssignmentGradesToTeacher(aId, App.sessionId);
+      const history = safeReadJson(KEY_SESS, []);
+      const record = history.find(row => row.sid === App.sessionId);
+      if (record && AssignmentProgress.applyOfficialResults(record, submission, AssignmentProgress.officialAttempts(submission))) {
+        App.resultsCorrect = record.results.slice();
+        App.correct = record.correct;
+        setJsonSafe(KEY_SESS, history);
+        syncSessionRecord(record);
+      }
+      renderHistory();
+      const reviews = Number(submission?.review_count) || 0;
+      showSubmissionStatus(reviews ? `Homework submitted. Your teacher has ${reviews} answer${reviews === 1 ? '' : 's'} to review.` : 'Homework submitted. Your score is saved.');
     } catch (e) {
       console.error('Score submit error:', e);
-      toast('Could not submit assignment score. Your progress is saved. Reopen the assignment to retry.');
+      window._assignmentSubmitted = false;
+      showSubmissionStatus('Homework has not been submitted. Your saved answers are ready to retry.', () => submitAssignmentScore(aId, total));
     }
   }
 })();

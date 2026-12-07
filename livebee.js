@@ -458,18 +458,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         return (text.replace(/\s+/g, ' ').match(/[^.!?;—]+[.!?;—]?/g) || [text]).map(s => s.trim()).filter(Boolean);
     }
 
-    const EXPLICIT_NO_ATTEMPT_ANSWERS = new Set([
-        "I don't know",
-        'IDK',
-        'idk',
-        'I have no idea',
-        'just not attempting to answer'
-    ]);
-
-    function isExplicitNoAttemptAnswer(text) {
-        return EXPLICIT_NO_ATTEMPT_ANSWERS.has(String(text || '').trim());
-    }
-
     // ==================== QUESTIONS ====================
     let allQuestions = [];
     let selectedQuestions = [];
@@ -497,6 +485,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     let ttsAborted = false;
     let isReading = false;
     let activeRoundId = null;
+    let hostAttempt = null;
+    let lastScoredAttempt = null;
     let confettiCleanupTimer = null;
     let roundReviews = [];
     const sendAuthority = (event, payload = {}) => {
@@ -641,6 +631,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         authorityChannel.on('broadcast', { event: 'answer_show' }, ({ payload }) => {
             handleAnswerShow(payload);
+        });
+
+        authorityChannel.on('broadcast', { event: 'ruling_needed' }, ({ payload }) => {
+            if (payload.roundId !== activeRoundId || payload.userId !== currentBuzzer) return;
+            $('answer-verdict').textContent = 'Waiting for a host ruling';
+            $('game-status').textContent = 'The host is reviewing the submitted answer.';
         });
 
         authorityChannel.on('broadcast', { event: 'result' }, ({ payload }) => {
@@ -950,8 +946,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         gameQuestions = selectedQuestions.map(q => ({
             id: q.id || q.question_id || '',
             question: q.question || q.q || '',
-            answer: q.answer || q.a || '',
-            aliases: q.aliases || [],
+            ...IHBBAnswerJudge.parseAnswer(q.answer || q.a || '', q.aliases, q.instructions),
             meta: {
                 ...(q.meta || {}),
                 category: q.meta?.category || q.category || '',
@@ -1026,6 +1021,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         activeRoundId = payload.roundId || `${payload.index}:fallback`;
         ensureRoundReview(questionIndex);
 
+        hostAttempt = null;
+        lastScoredAttempt = null;
+        $('host-ruling').classList.add('hidden');
         // Reset UI
         $('game-qi').textContent = payload.index + 1;
         $('game-qt').textContent = payload.total;
@@ -1142,7 +1140,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function handleResult(payload) {
-        // payload: { userId, correct, reason, answer }
+        if (payload.roundId && payload.roundId !== activeRoundId) return;
+        if (typeof payload.correct !== 'boolean' || !payload.userId) return;
+        const attemptKey = activeRoundId + ':' + payload.userId;
+        if (lastScoredAttempt === attemptKey) return;
+        lastScoredAttempt = attemptKey;
+        $('host-ruling').classList.add('hidden');
         recordRoundAttempt({
             userId: payload.userId,
             name: players[payload.userId]?.name || 'Player',
@@ -1343,6 +1346,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         const q = gameQuestions[questionIndex];
         if (!q) return;
 
+        if (hostAttempt?.roundId === activeRoundId && hostAttempt.userId === payload.userId) return;
+        const key = IHBBAnswerJudge.parseAnswer(q.answer, q.aliases, q.instructions);
+        const attempt = { roundId: activeRoundId, userId: payload.userId, answer: text, expected: key.answer };
+        hostAttempt = attempt;
+
         // Show the typed answer to everyone immediately.
         channel.send({
             type: 'broadcast',
@@ -1356,80 +1364,50 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
 
-        // Phase 1: fast local match.
-        const quickCorrect = quickMatch(text, q.answer, q.aliases || []);
-        if (quickCorrect) {
-            channel.send({
-                type: 'broadcast', event: 'result',
-                payload: {
-                    userId: payload.userId,
-                    correct: true,
-                    reason: 'Exact match',
-                    answer: text,
-                    expected: q.answer,
-                    roundId: activeRoundId
-                }
-            });
+        const gradePayload = {
+            mode: 'livebee', client_attempt_id: attempt.roundId + ':' + attempt.userId,
+            question: q.question, expected: key.answer, aliases: key.aliases, instructions: key.instructions,
+            user_answer: text, strict: false
+        };
+        let grade = IHBBAnswerJudge.judgeAnswer(text, key.answer, key.aliases, key.instructions);
+        if (grade.correct === null) {
+            try {
+                grade = await IHBBSecurity.requestGrade(sb, gradePayload, { totalTimeoutMs: 10000, attemptTimeoutMs: 5000 });
+            } catch { /* The host decides when automated grading is unavailable. */ }
+        } else {
+            void IHBBSecurity.recordGradeMetric(sb, gradePayload, grade, 0);
+        }
+        if (hostAttempt !== attempt || attempt.roundId !== activeRoundId || attempt.userId !== currentBuzzer) return;
+        if (typeof grade.correct === 'boolean') {
+            await publishHostRuling(attempt, grade.correct, grade.reason);
             return;
         }
+        channel.send({ type: 'broadcast', event: 'ruling_needed', payload: { roundId: attempt.roundId, userId: attempt.userId } });
+        $('host-ruling-key').textContent = 'Official answer: ' + [key.answer, ...key.aliases].join(' / ');
+        $('host-ruling-note').textContent = key.instructions.join('; ') || 'Compare the submitted answer with the official answer.';
+        $('host-ruling').classList.remove('hidden');
+        $('host-rule-correct').focus();
+    }
 
-        if (isExplicitNoAttemptAnswer(text)) {
-            channel.send({
-                type: 'broadcast',
-                event: 'result',
-                payload: {
-                    userId: payload.userId,
-                    correct: false,
-                    reason: 'No attempt submitted',
-                    answer: text,
-                    expected: q.answer,
-                    roundId: activeRoundId
-                }
-            });
-            return;
-        }
-
-        // Phase 2: DeepSeek grading.
-        let deepseekResult = false;
+    async function publishHostRuling(attempt, correct, reason) {
+        if (!isHost || !attempt || attempt !== hostAttempt || attempt.roundId !== activeRoundId
+            || attempt.userId !== currentBuzzer || attempt.sending) return;
+        attempt.sending = true;
         try {
-            const resp = await IHBBSecurity.authenticatedFetch(sb, '/api/grade', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    question: q.question,
-                    answer: text,
-                    expected: q.answer,
-                    aliases: q.aliases || [],
-                    strict: false
-                })
-            });
-            const data = await resp.json();
-            deepseekResult = !!data.correct;
-        } catch { /* API failed, keep as wrong */ }
-
-        channel.send({
-            type: 'broadcast',
-            event: 'result',
-            payload: {
-                userId: payload.userId,
-                correct: deepseekResult,
-                reason: deepseekResult ? 'Confirmed by AI' : 'Incorrect',
-                answer: text,
-                expected: q.answer,
-                roundId: activeRoundId
-            }
-        });
+            const status = await channel.send({ type: 'broadcast', event: 'result',
+                payload: { roundId: attempt.roundId, userId: attempt.userId, answer: attempt.answer,
+                    expected: attempt.expected, correct, reason } });
+            if (status !== 'ok') throw new Error('Broadcast failed');
+        } catch {
+            if (hostAttempt !== attempt || attempt.roundId !== activeRoundId) return;
+            attempt.sending = false;
+            $('host-ruling-key').textContent = 'Official answer: ' + attempt.expected;
+            $('host-ruling-note').textContent = 'The ruling could not be sent. Select the ruling to retry.';
+            $('host-ruling').classList.remove('hidden');
+        }
     }
-
-    // Quick string match (case-insensitive, punctuation-stripped)
-    function quickMatch(userAnswer, expected, aliases) {
-        const norm = s => String(s || '').trim().toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ');
-        const u = norm(userAnswer);
-        if (!u) return false;
-        if (u === norm(expected)) return true;
-        for (const a of aliases || []) { if (u === norm(a)) return true; }
-        return false;
-    }
+    $('host-rule-correct')?.addEventListener('click', () => publishHostRuling(hostAttempt, true, 'Accepted by host'));
+    $('host-rule-incorrect')?.addEventListener('click', () => publishHostRuling(hostAttempt, false, 'Ruled incorrect by host'));
 
     // ==================== QUEUE MANAGEMENT (HOST) ====================
     function advanceQueue() {

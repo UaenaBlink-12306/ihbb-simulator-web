@@ -117,7 +117,7 @@
     for (const session of sorted) {
       const ts = stamp(session.ts || session.created_at);
       const answers = Array.isArray(session.results) ? session.results : [];
-      const total = Math.max(0, number(session.total, answers.length));
+      const total = Math.max(0, number(session.total, answers.filter(value => value != null).length));
       const successes = Math.min(total, Math.max(0, number(session.correct, answers.filter(isCorrect).length)));
       result.total_attempts += total; correct += successes;
       if (ts >= weekStart.getTime()) {
@@ -130,6 +130,7 @@
       const ids = Array.isArray(session.items) ? session.items : [];
       ids.forEach(id => seen.add(text(String(id), 200)));
       for (let index = 0; index < answers.length; index += 1) {
+        if (answers[index] == null) continue;
         const meta = session.meta?.[index] || questionById.get(String(ids[index]))?.meta || {};
         const cat = region(meta.category), era = eraCode(meta.era);
         for (const [key, filter] of [[`region:${cat}`, { region: cat }], [`era:${era}`, { era }], [`lane:${cat}:${era}`, { region: cat, era }]]) {

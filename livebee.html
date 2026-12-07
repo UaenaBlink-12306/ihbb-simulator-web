@@ -18,6 +18,7 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="config.js"></script>
     <script src="lib/client-security.js"></script>
+    <script src="lib/answer-judge.js"></script>
     <script src="avatar-catalog.js" defer></script>
     <style id="auth-guard">
         body {
@@ -284,6 +285,16 @@
                         </div>
 
                         <div id="correct-answer-reveal" class="hidden answer" style="margin-top: 16px; text-align: center;"></div>
+
+                        <section id="host-ruling" class="card-muted-box hidden" aria-labelledby="host-ruling-title">
+                            <h3 id="host-ruling-title">Host ruling needed</h3>
+                            <p id="host-ruling-key"></p>
+                            <p id="host-ruling-note" class="muted" role="status"></p>
+                            <div class="form-actions">
+                                <button id="host-rule-correct" class="btn good" type="button">Accept answer</button>
+                                <button id="host-rule-incorrect" class="btn bad" type="button">Mark incorrect</button>
+                            </div>
+                        </section>
 
                         <div id="host-game-controls" class="hidden form-actions" style="margin-top: 20px;">
                             <button id="btn-host-music-game" class="btn ghost" type="button">Music</button>

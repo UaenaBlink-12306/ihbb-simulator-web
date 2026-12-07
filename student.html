@@ -74,16 +74,25 @@
                 </div>
             </div>
             <div class="hero-actions">
-                <button id="btn-walkthrough" class="btn ghost">Help / Tour</button>
-                <a href="https://app.notion.com/p/IHBB-All-Topics-3c03c779c46a80f4b1f2f1cd2d643015?pvs=12" class="btn ghost" target="_blank" rel="noopener noreferrer" title="Open the IHBB All Topics guide in Notion">IHBB All Topics ↗</a>
-                <a href="index.html?drill=1" class="btn pri hub-nav-button">Practice Hub</a>
-                <a href="livebee.html" class="btn ghost">Live Bee</a>
-                <button id="btn-coach-preview" class="btn ghost coach-preview-btn" type="button" title="Get a focused next step from your practice context" aria-haspopup="dialog" aria-controls="coach-preview-drawer" aria-expanded="false">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c.8 4.2 2.3 5.7 6.5 6.5-4.2.8-5.7 2.3-6.5 6.5-.8-4.2-2.3-5.7-6.5-6.5C9.7 8.7 11.2 7.2 12 3Z"></path><path d="M18.5 15.5c.4 1.9 1 2.5 3 3-2 .4-2.6 1-3 3-.4-2-1-2.6-3-3 2-.5 2.6-1.1 3-3Z"></path></svg>
-                    Coach Preview
-                    <span class="coach-preview-pill">Ready</span>
-                </button>
-                <a href="#" id="btn-logout" class="btn bad">Logout</a>
+                <a href="index.html?drill=1&amp;quick=mixed" class="btn pri hub-nav-button">Start a drill</a>
+                <a href="index.html?drill=1&amp;view=library" class="btn ghost">Question Library</a>
+                <a id="dashboard-assignment-action" href="student.html?tab=assignments" class="btn ghost">View assignments</a>
+                <a href="student.html?tab=coach" class="btn ghost">Review mistakes</a>
+                <details class="dashboard-more-tools">
+                    <summary>More tools</summary>
+                    <div class="form-actions">
+                        <a href="index.html?drill=1" class="btn ghost">Drill setup</a>
+                        <button id="btn-walkthrough" class="btn ghost">Help / Tour</button>
+                        <a href="https://app.notion.com/p/IHBB-All-Topics-3c03c779c46a80f4b1f2f1cd2d643015?pvs=12" class="btn ghost" target="_blank" rel="noopener noreferrer" title="Open the IHBB All Topics guide in Notion">IHBB All Topics ↗</a>
+                        <a href="livebee.html" class="btn ghost">Live Bee</a>
+                        <button id="btn-coach-preview" class="btn ghost coach-preview-btn" type="button" title="Get a focused next step from your practice context" aria-haspopup="dialog" aria-controls="coach-preview-drawer" aria-expanded="false">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c.8 4.2 2.3 5.7 6.5 6.5-4.2.8-5.7 2.3-6.5 6.5-.8-4.2-2.3-5.7-6.5-6.5C9.7 8.7 11.2 7.2 12 3Z"></path><path d="M18.5 15.5c.4 1.9 1 2.5 3 3-2 .4-2.6 1-3 3-.4-2-1-2.6-3-3 2-.5 2.6-1.1 3-3Z"></path></svg>
+                            Coach Preview
+                            <span class="coach-preview-pill">Ready</span>
+                        </button>
+                        <a href="#" id="btn-logout" class="btn bad">Logout</a>
+                    </div>
+                </details>
             </div>
         </header>
 
@@ -99,7 +108,7 @@
             </div>
             <button class="dash-tab coach-direct-tab" type="button" data-tab="coach" title="Review missed questions, saved lessons, and focused drills">Mistake Notebook</button>
             <div class="dashboard-tab-group" data-tabs="goals analytics leaderboard">
-                <button class="dashboard-tab-group-trigger" type="button" data-default-tab="goals" aria-haspopup="true">Practice</button>
+                <button class="dashboard-tab-group-trigger" type="button" data-default-tab="goals" aria-haspopup="true">Progress</button>
                 <div class="dashboard-tab-menu" role="menu">
                     <button class="dash-tab" type="button" data-tab="goals" title="Weekly practice goals, streaks, and progress tracking" role="menuitem">Goals</button>
                     <button class="dash-tab" type="button" data-tab="analytics" title="View your Blind Spot Analytics and 30-day hub performance history" role="menuitem">Analytics</button>
@@ -531,7 +540,7 @@
                     <div id="analytics-empty" class="analytics-empty hidden">
                         <h3>No activity yet</h3>
                         <p class="muted">Run a few hubs to populate analytics.</p>
-                        <a href="index.html?drill=1" class="btn pri">Start Practice Hub</a>
+                        <a href="index.html?drill=1" class="btn pri">Customize drill</a>
                     </div>
 
                     <div id="analytics-content">
@@ -930,6 +939,35 @@
                     <div class="list-container">
                         <div class="whatsnew-groups">
                             <details class="whatsnew-group" open>
+                                <summary class="whatsnew-group-summary">
+                                    <span class="whatsnew-group-title">Version 6.0.0</span>
+                                    <span class="whatsnew-group-meta">December 7, 2026 • 3 updates</span>
+                                </summary>
+                                <div class="whatsnew-group-list">
+                                    <div class="list-item">
+                                        <div>
+                                            <h3 style="margin:0 0 4px;">Practice and grading</h3>
+                                            <div class="pill">December 7, 2026</div>
+                                            <p class="muted" style="margin: 8px 0 0;">Start a mixed drill in one click, choose untimed Study or timed Competition, and keep moving while coaching loads. Unresolved answers appear in review and stay out of accuracy until ruled.</p>
+                                        </div>
+                                    </div>
+                                    <div class="list-item">
+                                        <div>
+                                            <h3 style="margin:0 0 4px;">Question Library</h3>
+                                            <div class="pill">December 7, 2026</div>
+                                            <p class="muted" style="margin: 8px 0 0;">Open the Library from either dashboard, search clues and answers, read one question at a time, reveal the answer, and practice a selection.</p>
+                                        </div>
+                                    </div>
+                                    <div class="list-item">
+                                        <div>
+                                            <h3 style="margin:0 0 4px;">Homework and session review</h3>
+                                            <div class="pill">December 7, 2026</div>
+                                            <p class="muted" style="margin: 8px 0 0;">See confirmed misses separately from pending answers. Students can request homework review, and teachers can resolve flagged answers in assignment results.</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </details>
+                            <details class="whatsnew-group">
                                 <summary class="whatsnew-group-summary">
                                     <span class="whatsnew-group-title">Version 5.11.0</span>
                                     <span class="whatsnew-group-meta">October 28, 2026 • 2 updates</span>

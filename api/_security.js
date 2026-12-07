@@ -152,6 +152,7 @@ async function requireAiAccess(req, res, options = {}) {
 }
 
 module.exports = {
+  SUPABASE_URL, SUPABASE_AUTH_KEY, SUPABASE_SERVICE_ROLE_KEY,
   authenticateRequest,
   bearerToken,
   bodySize,

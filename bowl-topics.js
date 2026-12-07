@@ -67,5 +67,27 @@
       || lower.startsWith('concerning ' + topic) || lower.startsWith('regarding ' + topic);
     return hasContext ? question : group.topic + '. ' + context + ' ' + question;
   }
-  return { normalizeGroups, selectedGroup, groupItems, packetLabel, spokenQuestion, libraryEntries, librarySets };
+  function mixedQuestions(set, count, random = Math.random) {
+    const items = set?.items || [];
+    const size = Math.min(items.length, Math.max(0, count));
+    // Floyd's algorithm samples distinct indices in O(size) additional space.
+    const indices = new Set();
+    for (let i = items.length - size; i < items.length; i++) {
+      const pick = Math.floor(random() * (i + 1));
+      indices.add(indices.has(pick) ? i : pick);
+    }
+    const selected = Array.from(indices, index => items[index]);
+    const ids = new Set(selected.map(item => item.id));
+    const prompts = new Map();
+    for (const group of set?.bowlThirdQuarterGroups || []) {
+      for (const id of group.questionIds) {
+        if (ids.has(id) && !prompts.has(id)) prompts.set(id, group);
+      }
+    }
+    return selected.map(item => {
+      const group = prompts.get(item.id);
+      return group ? { ...item, question: spokenQuestion(group, item.question) } : item;
+    });
+  }
+  return { normalizeGroups, selectedGroup, groupItems, packetLabel, spokenQuestion, libraryEntries, librarySets, mixedQuestions };
 });

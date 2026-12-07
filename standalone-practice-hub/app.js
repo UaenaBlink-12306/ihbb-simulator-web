@@ -15,7 +15,7 @@
         filters: { cats: [], eras: [], src: '' },
         size: 10, timer: 10, strict: false,
         pool: [], order: [], i: -1,
-        correct: 0, answered: 0,
+        correct: 0, answered: 0, pending: [],
         curItem: null, phase: 'idle', // idle | typing | grading | graded
         cdIv: null, submitBusy: false,
         wrongLog: []
@@ -49,7 +49,7 @@
         if (!q || !a) return null;
         const aliases = [...toAliasArray(raw.aliases), ...toAliasArray(raw.accept),
             ...toAliasArray(raw.accepted), ...toAliasArray(raw.alts)];
-        return { id: stringVal(raw.id) || uid(), question: q, answer: a, aliases, meta: normalizeMeta(raw) };
+        return { id: stringVal(raw.id) || uid(), question: q, ...IHBBAnswerJudge.parseAnswer(a, aliases, raw.instructions), meta: normalizeMeta(raw) };
     }
     function extractQuestionArray(obj) {
         if (Array.isArray(obj)) return obj;
@@ -182,7 +182,7 @@
         if (!App.pool.length) { alert('No questions match the current filters. Loosen a filter and try again.'); return; }
         App.order = shuffle(App.pool.length);
         if (App.size !== 'all') App.order = App.order.slice(0, Math.min(App.pool.length, Number(App.size) || 10));
-        App.i = -1; App.correct = 0; App.answered = 0; App.wrongLog = [];
+        App.i = -1; App.correct = 0; App.answered = 0; App.wrongLog = []; App.pending = [];
         switchView('view-session');
         nextQuestion();
     }
@@ -231,36 +231,6 @@
     }
 
     /* ---------------- grading ---------------- */
-    const normalize = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    function basicMatch(u, gold, aliases) {
-        const nu = normalize(u), ng = normalize(gold);
-        if (nu && nu === ng) return true;
-        for (const a of (aliases || [])) if (nu && nu === normalize(a)) return true;
-        return false;
-    }
-    function lenientMatch(u, gold, aliases) {
-        if (basicMatch(u, gold, aliases)) return true;
-        const nu = normalize(u), targets = [normalize(gold), ...(aliases || []).map(normalize)].filter(Boolean);
-        if (!nu) return false;
-        const sim = (a, b) => {
-            const d = levenshtein(a, b);
-            return 1 - d / Math.max(a.length, b.length);
-        };
-        return targets.some(t => sim(nu, t) >= 0.84 || (t.length > 4 && t.includes(nu) && nu.length >= Math.floor(t.length * 0.7)));
-    }
-    function levenshtein(a, b) {
-        const m = a.length, n = b.length;
-        if (!m) return n; if (!n) return m;
-        let prev = Array.from({ length: n + 1 }, (_, i) => i);
-        for (let i = 1; i <= m; i++) {
-            const cur = [i];
-            for (let j = 1; j <= n; j++) {
-                cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-            }
-            prev = cur;
-        }
-        return prev[n];
-    }
     function getDeepSeekKey() {
         const saved = JSON.parse(localStorage.getItem(LS_KEY) || '{}');
         return stringVal(saved.apiKey) || stringVal(window.PRACTICE_HUB_CONFIG?.deepseekApiKey);
@@ -285,15 +255,14 @@
         const model = getDeepSeekModel();
         const messages = [
             { role: 'system', content: [
-                'You are an IHBB short-answer grader.',
-                'Be lenient on spelling and minor phonetic variations when the intended answer is clear.',
-                'If the student answer is understandable and the phonics line up with the expected answer, mark it correct instead of penalizing small spelling mistakes.',
-                'Return only JSON: {"correct":boolean,"reason":string}.'
+                'You are an IHBB short-answer grader. Follow official moderator instructions. Respect dates and regnal numbers.',
+                'In strict mode require an official form or alias. Otherwise allow clear phonetic and spelling variants.',
+'Return only JSON: {"correct":boolean,"reason":string}.'
             ].join(' ') },
-            { role: 'user', content: JSON.stringify({ question: payload.question, expected: payload.expected, aliases: payload.aliases, user_answer: payload.answer, strict: !!payload.strict }) }
+            { role: 'user', content: JSON.stringify({ question: payload.question, expected: payload.expected, aliases: payload.aliases, instructions: payload.instructions, user_answer: payload.answer, strict: !!payload.strict }) }
         ];
         const res = await fetch('https://api.deepseek.com/v1/chat/completions', {
-            method: 'POST',
+            method: 'POST', signal: AbortSignal.timeout(12000),
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
             body: JSON.stringify({ model, messages, response_format: { type: 'json_object' }, temperature: 0.0, max_tokens: 220 })
         });
@@ -314,50 +283,63 @@
         const item = App.curItem || { question: '', answer: '', aliases: [] };
         App.phase = 'grading';
         $('status').textContent = auto ? 'Time! Grading…' : 'Grading…';
-        const localCorrect = App.strict ? basicMatch(userAns, item.answer, item.aliases) : lenientMatch(userAns, item.answer, item.aliases);
-
-        let correct = localCorrect, reason = '';
-        const payload = {
-            question: item.question, question_id: item.id, expected: item.answer,
-            aliases: item.aliases || [], answer: userAns, user_answer: userAns, strict: App.strict
-        };
-        const useAI = !localCorrect; // only consult AI when local match failed
-        if (useAI) {
+        let { correct, reason } = IHBBAnswerJudge.judgeAnswer(userAns, item.answer, item.aliases, item.instructions);
+        if (correct === null) {
+            const payload = {
+                question: item.question, expected: item.answer, aliases: item.aliases, instructions: item.instructions,
+                answer: userAns, user_answer: userAns, strict: App.strict
+            };
             try {
-                let out = null;
-                try { out = await gradeViaProxy(payload); }           // 1) server proxy w/ env var
-                catch { out = await gradeViaDeepSeekDirect(payload); } // 2) direct call w/ configured key
-                if (out && typeof out.correct === 'boolean') {
-                    correct = !!out.correct;
-                    reason = String(out.reason || '');
-                    if (!correct && !App.strict && /(spell|typo|phon|pronoun|misspell|capital)/i.test(reason) && lenientMatch(userAns, item.answer, item.aliases)) {
-                        correct = true; reason = 'Accepted with lenient spelling matching.';
-                    }
+                let ruling = await gradeViaProxy(payload).catch(() => null);
+                if (typeof ruling?.correct !== 'boolean' && getDeepSeekKey()) ruling = await gradeViaDeepSeekDirect(payload);
+                if (typeof ruling?.correct === 'boolean') {
+                    correct = ruling.correct;
+                    reason = ruling.reason || 'Graded by AI.';
                 }
-            } catch (e) {
-                reason = getDeepSeekKey() || true ? '' : '';
-                if (String(e.message) !== 'no key') reason = '';
-                // fall back silently to local verdict
-            }
+            } catch { /* Manual ruling remains available. */ }
+            if (correct === null) reason = 'Pending review. Compare the two answers and choose a ruling, or continue.';
         }
-        if (!reason) reason = localCorrect ? 'Matched locally.' : (correct ? 'Accepted by AI grader.' : 'No matching answer.');
+        if (App.phase !== 'grading' || App.curItem !== item) return;
         finishGrading(item, userAns, correct, reason, auto);
     }
     function finishGrading(item, userAns, correct, reason, auto) {
         App.phase = 'graded';
-        App.answered++;
+        if (correct === null) App.pending.push({ item, userAns });
+        else App.answered++;
         if (correct) App.correct++;
-        else App.wrongLog.push({ question: item.question, answer: item.answer, user: userAns || '(no answer)', meta: item.meta });
+        else if (correct === false) App.wrongLog.push({ item, question: item.question, answer: item.answer, user: userAns || '(no answer)', meta: item.meta });
         App.submitted = { item, userAns, correct, reason, auto };
-        const box = $('answer');
-        box.hidden = false;
-        box.className = 'answer-box ' + (correct ? 'correct' : 'wrong');
-        const aliasTxt = item.aliases?.length ? `<div class="muted" style="margin-top:6px;font-size:13px;">Also accepted: ${esc(item.aliases.slice(0, 4).join(', '))}</div>` : '';
-        box.innerHTML = `<div>${correct ? '✓' : '✗'} <span class="gold">${esc(item.answer)}</span> — ${esc(reason)}${auto && !userAns ? ' <span class="muted">(timed out)</span>' : ''}</div>${aliasTxt}`;
+        renderAnswerRuling(App.submitted);
         $('typing-row').style.display = 'none';
         $('grade-row').hidden = false;
         $('btn-next').focus();
         $('status').textContent = '';
+        updateHeader();
+    }
+
+    function renderAnswerRuling({ item, userAns, correct, reason, auto }) {
+        const box = $('answer');
+        box.hidden = false;
+        box.className = 'answer-box ' + (correct === null ? '' : correct ? 'correct' : 'wrong');
+        const aliasTxt = item.aliases?.length ? `<div class="muted" style="margin-top:6px;font-size:13px;">Also accepted: ${esc(item.aliases.slice(0, 4).join(', '))}</div>` : '';
+        box.innerHTML = `<div>Your answer: ${esc(userAns || '—')}</div><div>${correct === null ? 'Pending review ·' : correct ? '✓' : '✗'} <span class="gold">${esc(item.answer)}</span> — ${esc(reason)}${auto && !userAns ? ' <span class="muted">(timed out)</span>' : ''}</div>${aliasTxt}`;
+    }
+
+    function selfGrade(correct) {
+        const attempt = App.submitted;
+        if (App.phase !== 'graded' || !attempt || attempt.correct === correct) return;
+        if (attempt.correct === null) {
+            App.answered++;
+            App.pending = App.pending.filter(saved => saved.item !== attempt.item);
+        }
+        if (attempt.correct === true) App.correct--;
+        if (attempt.correct === false) App.wrongLog = App.wrongLog.filter(saved => saved.item !== attempt.item);
+        if (correct) App.correct++;
+        else App.wrongLog.push({ item: attempt.item, question: attempt.item.question, answer: attempt.item.answer,
+            user: attempt.userAns || '(no answer)', meta: attempt.item.meta });
+        attempt.correct = correct;
+        attempt.reason = correct ? 'You marked this answer correct.' : 'You marked this answer incorrect.';
+        renderAnswerRuling(attempt);
         updateHeader();
     }
 
@@ -368,9 +350,10 @@
         const total = App.answered;
         $('results-summary').innerHTML =
             `You answered <b>${App.correct}</b> of <b>${total}</b> correctly — ` +
-            `${total ? Math.round(App.correct / total * 100) : 0}% accuracy.`;
+            (total ? `${Math.round(App.correct / total * 100)}% accuracy.` : 'No graded answers yet.') +
+            (App.pending.length ? ` ${App.pending.length} pending review.` : '');
         const list = $('wrong-list');
-        list.innerHTML = App.wrongLog.length ? '<h2>Missed questions</h2>' : '<h2>Perfect run — nothing missed! 🎉</h2>';
+        list.innerHTML = App.wrongLog.length ? '<h2>Missed questions</h2>' : '<h2>No confirmed misses</h2>';
         App.wrongLog.forEach(w => {
             const d = document.createElement('div');
             d.className = 'wrong-item';
@@ -381,6 +364,17 @@
                 `<div class="u">You: ${esc(w.user)}</div>`;
             list.appendChild(d);
         });
+        if (App.pending.length) {
+            const heading = document.createElement('h2');
+            heading.textContent = 'Pending review';
+            list.appendChild(heading);
+            for (const attempt of App.pending) {
+                const card = document.createElement('div');
+                card.className = 'wrong-item';
+                card.textContent = attempt.item.question + ' · Your answer: ' + attempt.userAns + ' · Official answer: ' + attempt.item.answer;
+                list.appendChild(card);
+            }
+        }
         switchView('view-results');
     }
 
@@ -442,26 +436,8 @@
             submitAnswer(true);
         };
         $('btn-next').onclick = () => { if (App.phase === 'graded') nextQuestion(); };
-        $('btn-mark-right').onclick = () => {
-            if (App.phase !== 'graded' || App.correcting) return;
-            App.correcting = true;
-            if (!App.submitted.correct) { App.correct++; App.wrongLog = App.wrongLog.filter(w => w.question !== App.submitted.item.question); }
-            App.submitted.correct = true;
-            updateHeader();
-            $('answer').className = 'answer-box correct';
-            $('status').textContent = 'Marked correct.';
-            App.correcting = false;
-        };
-        $('btn-mark-wrong').onclick = () => {
-            if (App.phase !== 'graded' || App.correcting) return;
-            App.correcting = true;
-            if (App.submitted.correct) { App.correct--; App.wrongLog.push({ question: App.submitted.item.question, answer: App.submitted.item.answer, user: App.submitted.userAns || '(no answer)', meta: App.submitted.item.meta }); }
-            App.submitted.correct = false;
-            updateHeader();
-            $('answer').className = 'answer-box wrong';
-            $('status').textContent = 'Marked wrong.';
-            App.correcting = false;
-        };
+        $('btn-mark-right').onclick = () => selfGrade(true);
+        $('btn-mark-wrong').onclick = () => selfGrade(false);
         $('btn-end').onclick = () => { if (confirm('End this session early and see results?')) endSession(); };
         $('btn-again-same').onclick = startSession;
         $('btn-back-setup').onclick = () => switchView('view-setup');

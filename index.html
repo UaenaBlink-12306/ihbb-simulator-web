@@ -24,6 +24,7 @@
   <!-- Supabase SDK & Auth Protection -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="config.js"></script>
+    <script src="lib/answer-judge.js"></script>
     <script src="lib/client-security.js"></script>
   <style id="auth-guard">
     body {
@@ -48,7 +49,7 @@
 
         // Check if user wants the drill page directly (linked from dashboards)
         const params = new URLSearchParams(window.location.search);
-        const forceDrill = params.get('drill') === '1';
+        const forceDrill = params.get('drill') === '1' || params.get('view') === 'library';
 
         if (!forceDrill) {
           // Fetch profile for role-based routing
@@ -97,28 +98,41 @@
         <div class="hero-brand">
           <div class="logo" aria-label="History Matters logo"><img src="assets/history-matters-logo.png" alt="History Matters"></div>
           <div>
-            <div class="hero-kicker">IHBB practice hub</div>
             <h1>IHBB Practice Hub</h1>
           </div>
         </div>
       </div>
       <div class="hero-actions">
-        <a href="https://app.notion.com/p/IHBB-All-Topics-3c03c779c46a80f4b1f2f1cd2d643015?pvs=12" class="btn ghost" target="_blank" rel="noopener noreferrer" title="Open the IHBB All Topics guide in Notion">IHBB All Topics ↗</a>
-        <a href="index.html" class="btn pri hub-nav-button">Back to Dashboard</a>
+        <a href="index.html" class="btn ghost hub-nav-button">Dashboard</a>
+        <a href="https://app.notion.com/p/IHBB-All-Topics-3c03c779c46a80f4b1f2f1cd2d643015?pvs=12" class="btn ghost" target="_blank" rel="noopener noreferrer" title="Open the IHBB All Topics guide in Notion">All topics ↗</a>
         <a href="#" id="nav-logout" class="btn bad">Logout</a>
       </div>
     </header>
 
-    <nav class="nav tab-strip">
-      <a href="index.html" id="nav-setup" class="active">Setup</a>
+    <nav class="nav tab-strip" aria-label="Practice Hub">
+      <a href="index.html" id="nav-setup" class="active" aria-current="page">Setup</a>
       <a href="#" id="nav-session">Advanced Options</a>
       <a href="#" id="nav-practice">Practice</a>
       <a href="#" id="nav-review">Session Review</a>
-      <a href="#" id="nav-library">Library</a>
+      <a href="index.html?view=library" id="nav-library">Question Library</a>
     </nav>
 
     <section id="view-setup" class="view active">
-      <div class="setup-shell">
+      <div class="card section-card drill-launch">
+        <fieldset class="drill-format">
+          <legend>Practice mode</legend>
+          <label><input type="radio" name="answer-mode" value="study" checked> Study <span class="muted">Read and answer at your pace</span></label>
+          <label><input type="radio" name="answer-mode" value="competition"> Competition <span class="muted">Buzz in and answer in 10 seconds</span></label>
+        </fieldset>
+        <div class="form-actions">
+          <button id="start-mixed-drill" type="button" class="btn pri" disabled>Start 10 mixed questions</button>
+          <button id="startLast" type="button" class="btn ghost" hidden>Repeat last drill</button>
+        </div>
+        <div id="quick-start-status" role="status" class="muted">Loading practice questions…</div>
+      </div>
+      <details id="drill-customization">
+        <summary>Customize drill</summary>
+        <div class="setup-shell">
         <div class="setup-main">
           <div class="card section-card">
             <div class="section-head setup-builder-head">
@@ -184,7 +198,6 @@
                 </div>
                 <div class="form-actions setup-mobile-run-actions">
                   <button id="startSessionMobile" class="btn pri">Start Session</button>
-                  <button id="startLastMobile" class="btn ghost">Start last settings</button>
                 </div>
                 <p id="setup-mobile-next" class="muted setup-mobile-next">Optional filters stay below if you want a more focused drill.</p>
               </div>
@@ -206,7 +219,6 @@
 
               <div class="form-actions setup-run-actions">
                 <button id="startSession" class="btn pri">Start Session</button>
-                <button id="startLast" class="btn ghost">Start last settings</button>
               </div>
               <div class="form-actions setup-preset-actions">
                 <button id="savePreset" class="btn ghost">Save preset</button>
@@ -261,7 +273,8 @@
           </div>
 
         </aside>
-      </div>
+        </div>
+      </details>
     </section>
 
     <div id="setup-mobile-dock" class="setup-mobile-dock" hidden aria-live="polite">
@@ -271,7 +284,6 @@
       </div>
       <div class="form-actions setup-mobile-dock-actions">
         <button id="startSessionDock" class="btn pri">Start Session</button>
-        <button id="startLastDock" class="btn ghost">Start last settings</button>
       </div>
     </div>
 
@@ -336,11 +348,11 @@
           <div class="pill">Correct: <span id="drill-correct" class="stat">0</span></div>
           <div class="pill">Accuracy: <span id="drill-acc" class="stat">—</span></div>
           <div class="bar" style="flex:1 1 280px"><span id="barfill"></span></div>
-          <div class="pill muted" id="drill-progress">0 / 0</div>
+          <div class="pill muted" id="drill-progress">0 / 0 answered</div>
         </div>
 
         <div class="practice-command-row">
-          <div class="big" id="status">Ready.</div>
+          <div class="big" id="status" role="status">Ready.</div>
           <div class="pill">Buzz time: <span id="buzz-time" class="stat">—</span></div>
           <div class="grow"></div>
           <button id="btn-pause" class="btn ghost">Pause</button>
@@ -354,24 +366,24 @@
 
         <div class="practice-stage">
           <div class="counter" id="countdown"></div>
+          <div id="study-clue" class="study-clue" tabindex="-1" hidden></div>
           <div id="speech-caption" class="speech-caption" role="status" aria-live="off" hidden></div>
           <div class="buzz-wrap">
             <button id="btn-buzz" class="buzz pulse">B U Z Z</button>
           </div>
           <div class="row practice-answer-entry" id="typing-row" style="display:none;">
-            <input id="user-answer" type="text" inputmode="text" data-autofill-lock="off" placeholder="Type your answer…" style="flex:1 1 420px" />
-            <button id="btn-submit-answer" class="btn pri">Submit</button>
+            <input id="user-answer" enterkeyhint="done" aria-label="Your answer" type="text" inputmode="text" data-autofill-lock="off" placeholder="Type your answer…" style="flex:1 1 420px" />
+            <button id="btn-submit-answer" class="btn pri">Submit answer</button>
           </div>
           <div class="answer" id="answer"></div>
-          <div id="coach-card" class="coach-card" style="display:none"></div>
         </div>
 
         <div class="practice-control-dock">
           <div class="row practice-bottom">
+            <button id="btn-next" class="btn pri" disabled>Next question</button>
             <button id="btn-replay" class="btn ghost" disabled>Replay last line</button>
             <button id="btn-save-assignment" class="btn ghost" hidden>Save &amp; exit</button>
             <span id="assignment-save-status" class="muted" role="status"></span>
-            <button id="btn-next" class="btn ghost" disabled>Next</button>
             <button id="btn-right" class="btn good" disabled style="display:none">✔ Right</button>
             <button id="btn-wrong" class="btn bad" disabled style="display:none">✖ Wrong</button>
             <div class="grow"></div>
@@ -381,8 +393,8 @@
             <button id="btn-flag" class="btn ghost" disabled>Flag</button>
           </div>
 
-          <div class="muted practice-shortcuts">Use the buttons below to control practice.</div>
         </div>
+        <div id="coach-card" class="coach-card" style="display:none"></div>
     </div>
   </section>
 
@@ -393,52 +405,43 @@
         <div class="card section-card">
           <div class="section-head">
             <div>
-              <div class="eyebrow">End-of-practice review</div>
               <h2 class="card-title">Session Review</h2>
-              <p class="section-subtitle">Score, misses, and review history from your latest run.</p>
+              <p class="section-subtitle" id="review-result-caption">Complete a drill to see your results here.</p>
             </div>
           </div>
-          <div class="review-kpi-band">
-            <div class="summary-item">
-              <span>Total</span>
-              <strong id="r-last-total">—</strong>
-            </div>
-            <div class="summary-item">
-              <span>Correct</span>
-              <strong id="r-last-correct">—</strong>
-            </div>
-            <div class="summary-item">
-              <span>Accuracy</span>
-              <strong id="r-last-acc">—</strong>
-            </div>
-            <div class="summary-item">
-              <span>Duration</span>
-              <strong id="r-last-dur">—</strong>
-            </div>
+          <div id="review-result-band" class="review-kpi-band" hidden>
+            <div class="summary-item"><span>Correct</span><strong id="r-last-correct">0</strong></div>
+            <div class="summary-item"><span>Missed</span><strong id="r-last-missed">0</strong></div>
+            <div class="summary-item"><span>Pending</span><strong id="r-last-pending">0</strong></div>
           </div>
-          <div class="review-chart-stack">
-            <div class="review-chart-card">
-              <div class="empty-kicker">Accuracy by era</div>
-              <svg id="chart-acc-era" class="chart" viewBox="0 0 640 180" aria-label="Accuracy by era"></svg>
-            </div>
-            <div class="review-chart-card">
-              <div class="empty-kicker">Accuracy by region</div>
-              <svg id="chart-acc-cat" class="chart" viewBox="0 0 640 180" aria-label="Accuracy by region"></svg>
-            </div>
+          <div class="inline-actions review-next-actions">
+            <button id="btn-review-misses" class="btn pri" hidden>Retry missed questions</button>
+            <a id="review-browse-questions" class="btn pri" href="index.html?drill=1&amp;view=library">Choose questions in the Library</a>
           </div>
-          <div class="inline-actions">
-            <button id="btn-review-misses" class="btn pri">Review Misses</button>
-            <button id="btn-export-wrong" class="btn ghost">Export wrong.txt</button>
-            <button id="btn-clear-wrong" class="btn ghost">Clear mistake notebook</button>
-          </div>
+          <details id="review-pending" class="review-disclosure" hidden>
+            <summary id="review-pending-label">Review pending answers</summary>
+            <ul id="review-pending-list" class="review-pending-list"></ul>
+            <p id="review-resolution" class="muted" role="status"></p>
+          </details>
+          <details id="review-breakdown" class="review-disclosure" hidden>
+            <summary>Accuracy by era and region</summary>
+            <div class="review-chart-stack">
+              <div class="review-chart-card">
+                <div class="empty-kicker">Accuracy by era</div>
+                <svg id="chart-acc-era" class="chart" viewBox="0 0 640 180" aria-label="Accuracy by era"></svg>
+              </div>
+              <div class="review-chart-card">
+                <div class="empty-kicker">Accuracy by region</div>
+                <svg id="chart-acc-cat" class="chart" viewBox="0 0 640 180" aria-label="Accuracy by region"></svg>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="card section-card">
           <div class="section-head">
             <div>
-              <div class="eyebrow">Past runs</div>
               <h2 class="card-title">History</h2>
-              <p class="section-subtitle">Recent sessions and exports.</p>
             </div>
           </div>
           <div class="table-frame">
@@ -446,8 +449,9 @@
               <thead>
                 <tr>
                   <th>Date</th>
-                  <th>Total</th>
+                  <th>Scored</th>
                   <th>Correct</th>
+                  <th>Pending</th>
                   <th>Accuracy</th>
                   <th>Duration</th>
                   <th>Actions</th>
@@ -457,9 +461,14 @@
             </table>
           </div>
           <div id="history-mobile-list" class="mobile-record-list" aria-live="polite"></div>
-          <div class="inline-actions" style="margin-top: 16px;">
-            <button id="btn-clear-history" class="btn ghost">Clear history</button>
-          </div>
+          <details class="review-disclosure">
+            <summary>Manage review data</summary>
+            <div class="inline-actions">
+              <button id="btn-export-wrong" class="btn ghost">Export mistake notebook</button>
+              <button id="btn-clear-wrong" class="btn ghost">Clear mistake notebook</button>
+              <button id="btn-clear-history" class="btn ghost">Clear history on this device</button>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -476,7 +485,7 @@
             <div class="pill">Due today: <span id="due-today">0</span></div>
             <div class="pill">Total tracked: <span id="wrong-count">0</span></div>
             <button id="btn-practice-due" class="btn ghost">Practice due now</button>
-            <a href="student.html?tab=coach" class="btn pri">Open Mistake Notebook</a>
+            <a href="student.html?tab=coach" class="btn ghost">Open Mistake Notebook</a>
           </div>
           <div class="inline-form review-toolbar">
             <input id="wrong-search" type="text" placeholder="Search in Mistake Notebook…" style="flex:1 1 auto">
@@ -508,15 +517,14 @@
       <div class="card section-card">
         <div class="section-head">
           <div>
-            <div class="eyebrow">Question library</div>
-            <h2 class="card-title">Browse questions</h2>
-            <p class="section-subtitle">Choose a set, find the questions you want, and start a focused practice session.</p>
+            <h2 class="card-title">Question Library</h2>
+            <p class="section-subtitle">Search for a clue or answer. Open a question to test your recall, or choose questions for a drill.</p>
           </div>
         </div>
 
         <div class="library-toolbar-grid">
           <div class="inline-form">
-            <select id="lib-set-sel" style="min-width:260px"></select>
+            <label for="lib-set-sel">Question set</label><select id="lib-set-sel"></select>
           </div>
           <div class="inline-actions">
             <div class="pill">Items: <span id="lib-count">0</span></div>
@@ -524,14 +532,14 @@
             <div class="pill">Eras: <span id="lib-eras">—</span></div>
           </div>
           <div class="inline-form">
-            <input id="lib-search" type="text" placeholder="Search question/answer…" style="flex:1 1 auto">
-            <select id="lib-filter-cat" style="min-width:160px">
+            <input id="lib-search" type="search" data-autofill-lock="off" aria-label="Search questions and answers" placeholder="Search a clue or answer…">
+            <select id="lib-filter-cat" aria-label="Filter by region">
               <option value="">All regions</option>
             </select>
-            <select id="lib-filter-era" style="min-width:140px">
+            <select id="lib-filter-era" aria-label="Filter by era">
               <option value="">All eras</option>
             </select>
-            <button id="lib-practice-filtered" class="btn pri">Practice filtered</button>
+            <button id="lib-clear-filters" class="btn ghost" type="button">Clear filters</button>
           </div>
           <div id="lib-bowl-controls" class="library-bowl-controls" hidden>
             <label class="pill" for="lib-third-quarter-only"><input id="lib-third-quarter-only" type="checkbox"> Show third-quarter sets only</label>
@@ -547,10 +555,14 @@
       <div class="card section-card">
         <div class="section-head">
           <div>
-            <div class="eyebrow">Set contents</div>
-            <h2 id="lib-results-title" class="card-title">Filtered question list</h2>
-            <p id="lib-results-description" class="section-subtitle">Current filtered results.</p>
+            <h2 id="lib-results-title" class="card-title">Questions</h2>
           </div>
+        </div>
+        <div id="lib-bank-state" role="status"><span>Loading questions…</span> <button type="button" class="btn ghost" id="lib-bank-retry" hidden>Retry</button></div>
+        <div class="inline-actions library-result-actions">
+          <button id="lib-read" class="btn pri" type="button" disabled>Read questions</button>
+          <button id="lib-practice-filtered" class="btn ghost" type="button" disabled>Practice matches</button>
+          <button id="lib-practice-selected" class="btn ghost" type="button" hidden>Practice selected</button>
         </div>
         <div id="lib-bowl-sets" class="library-bowl-set-list" hidden></div>
         <div id="lib-question-results">
@@ -558,13 +570,11 @@
           <table id="tbl-lib">
             <thead>
               <tr>
-                <th>#</th>
-                <th>Answer</th>
-                <th>Aliases</th>
-                <th>Region</th>
-                <th>Era</th>
-                <th>Source</th>
-                <th>Actions</th>
+                <th scope="col">Select</th>
+                <th scope="col">Question</th>
+                <th scope="col">Region</th>
+                <th scope="col">Era</th>
+                <th scope="col">Study later</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -584,6 +594,27 @@
     </div>
   </section>
   </div>
+
+  <dialog id="library-reader" class="card library-reader" aria-labelledby="lib-reader-heading">
+    <div class="section-head">
+      <h2 id="lib-reader-heading" class="card-title">Question reader</h2>
+      <button type="button" id="lib-reader-close" class="btn ghost">Back to results</button>
+    </div>
+    <div id="lib-reader-content" aria-live="polite" aria-atomic="true">
+      <p id="lib-reader-position" class="muted"></p>
+      <p id="lib-reader-context" hidden></p>
+      <p id="lib-reader-question" class="library-question-text"></p>
+    </div>
+    <button type="button" id="lib-reader-reveal" class="btn pri" aria-controls="lib-reader-answer" aria-expanded="false">Reveal answer</button>
+    <div id="lib-reader-answer" class="card-muted-box" hidden>
+      <strong id="lib-reader-canonical"></strong><p id="lib-reader-aliases" class="muted"></p>
+    </div>
+    <div class="inline-actions library-reader-actions">
+      <button type="button" id="lib-reader-prev" class="btn ghost">Previous question</button>
+      <button type="button" id="lib-reader-next" class="btn ghost">Next question</button>
+      <button type="button" id="lib-reader-save" class="btn ghost">Save to Study Later</button>
+    </div>
+  </dialog>
 
   <!-- Help Overlay -->
   <div id="overlay" class="overlay" role="dialog" aria-modal="true">
@@ -636,6 +667,7 @@
   <!-- Your logic file -->
   <script src="coach-era.js"></script>
   <script src="assignment-progress.js"></script>
+  <script src="session-review.js"></script>
   <script src="coach-context.js"></script>
   <script src="bowl-topics.js"></script>
   <script src="app.js"></script>

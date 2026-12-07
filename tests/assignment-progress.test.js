@@ -35,3 +35,9 @@ test('storage failures report failure without deleting the prior checkpoint',()=
  assert.equal(api.save('alice','one','first',{...draft,draft:'new'}),false);
  assert.equal(api.read('alice','one').draft,'A');
 });
+test('an ungraded answer survives a checkpoint and stays distinct from a miss',()=>{
+ const {api}=runtime();
+ api.save('alice','one','first',{...draft,results:[null],answers:['A'],attemptDetails:[{client_attempt_id:'abc',review_requested:true}]});
+ const saved=api.read('alice','one');
+ assert.equal(saved.results[0],null); assert.equal(saved.answers[0],'A'); assert.equal(saved.attemptDetails[0].review_requested,true);
+});

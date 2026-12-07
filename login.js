@@ -10,7 +10,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const authModeNote = document.getElementById('auth-mode-note');
     const passwordHelp = document.getElementById('password-help');
 
-    let currentMode = 'login'; // 'login' | 'signup'
+    let currentMode = 'login';
+    function destinationAfterLogin() {
+        const params = new URLSearchParams(location.search);
+        if (params.get('resume') !== 'grading') return 'index.html';
+        const assignment = params.get('assignment');
+        return assignment ? 'index.html?drill=1&assignment=' + encodeURIComponent(assignment)
+            : 'index.html?drill=1&pending=1';
+    } // 'login' | 'signup'
 
     if (!window.supabaseClient) {
         showAlert('Supabase failed to load. Please check your internet connection or URL/Key configuration.', 'error');
@@ -113,7 +120,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (data.user && data.user.identities && data.user.identities.length === 0) {
                     showAlert('Email already taken. Please sign in.', 'error');
                 } else if (data.session) {
-                    window.location.href = 'index.html';
+                    window.location.href = destinationAfterLogin();
                 } else {
                     setMode('login');
                     document.getElementById('email').value = email;
@@ -126,7 +133,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     password
                 });
                 if (error) throw error;
-                window.location.href = 'index.html';
+                window.location.href = destinationAfterLogin();
             }
         } catch (error) {
             showAlert(error.message || 'An error occurred. Please try again.');

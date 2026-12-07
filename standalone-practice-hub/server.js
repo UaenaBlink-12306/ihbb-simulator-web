@@ -10,7 +10,7 @@
  *   $env:DEEPSEEK_API_KEY="sk-xxx"; node server.js (Windows PowerShell)
  *
  * Env vars:
- *   DEEPSEEK_API_KEY          (required for AI grading; falls back to lenient local match without it)
+ *   DEEPSEEK_API_KEY          (required for AI grading; unresolved answers await manual review without it)
  *   DEEPSEEK_MODEL            (optional, default: deepseek-chat)
  *   PORT                      (optional, default: 3000)
  */
@@ -21,6 +21,7 @@ const path = require('path');
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT = __dirname;
+const { parseAnswer, judgeAnswer } = require('./answer-judge');
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
@@ -34,19 +35,11 @@ function parseJsonFromContent(content) {
   try { return m ? JSON.parse(m[0]) : null; } catch { return null; }
 }
 
-function lenientMatch(userAnswer, expected, aliases) {
-  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const nu = norm(userAnswer);
-  if (nu && nu === norm(expected)) return true;
-  for (const a of aliases || []) if (nu && nu === norm(a)) return true;
-  return false;
-}
-
 async function callDeepSeek(messages, maxTokens) {
   const key = process.env.DEEPSEEK_API_KEY;
   const model = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
   const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
-    method: 'POST',
+    method: 'POST', signal: AbortSignal.timeout(12000),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: JSON.stringify({
       model, messages,
@@ -62,42 +55,28 @@ async function callDeepSeek(messages, maxTokens) {
 
 async function handleGrade(body) {
   const question = String(body.question || '');
-  const expected = String(body.expected || '');
-  const aliases = Array.isArray(body.aliases) ? body.aliases : [];
+  const { answer: expected, aliases, instructions } = parseAnswer(body.expected, body.aliases, body.instructions);
   const userAnswer = String(body.answer ?? body.user_answer ?? '');
   const strict = !!body.strict;
 
-  const fallbackCorrect = lenientMatch(userAnswer, expected, aliases);
-  if (!process.env.DEEPSEEK_API_KEY) {
-    return { correct: fallbackCorrect, reason: 'DEEPSEEK_API_KEY not set, used lenient match.' };
-  }
-  if (fallbackCorrect && !strict) {
-    // local match already confident — skip the API call
-    return { correct: true, reason: 'Matched locally.' };
-  }
+  const local = judgeAnswer(userAnswer, expected, aliases, instructions);
+  if (local.correct !== null) return local;
+  const pending = { ...local, source: 'fallback', reason: 'Grader unavailable. This answer needs review.' };
+  if (!process.env.DEEPSEEK_API_KEY) return pending;
   try {
     const messages = [
       { role: 'system', content: [
-        'You are an IHBB short-answer grader.',
-        'Be lenient on spelling and minor phonetic variations when the intended answer is clear.',
-        'If the student answer is understandable and the phonics line up with the expected answer, mark it correct instead of penalizing small spelling mistakes.',
-        'Return only JSON: {"correct":boolean,"reason":string}.'
+        'You are an IHBB short-answer grader. Follow official moderator instructions. Respect dates and regnal numbers.',
+        'In strict mode require an official form or alias. Otherwise allow clear phonetic and spelling variants.',
+'Return only JSON: {"correct":boolean,"reason":string}.'
       ].join(' ') },
-      { role: 'user', content: JSON.stringify({ question, expected, aliases, user_answer: userAnswer, strict }) }
+      { role: 'user', content: JSON.stringify({ question, expected, aliases, instructions, user_answer: userAnswer, strict }) }
     ];
     const result = await callDeepSeek(messages, 220);
-    if (!result || typeof result.correct !== 'boolean') {
-      return { correct: fallbackCorrect, reason: 'Could not parse DeepSeek response, used basic match instead.' };
-    }
-    let correct = !!result.correct;
-    let reason = String(result.reason || '');
-    if (!correct && /(spell|typo|phon|pronoun|misspell|capital)/i.test(reason) && lenientMatch(userAnswer, expected, aliases)) {
-      correct = true;
-      reason = 'Accepted with lenient spelling matching.';
-    }
-    return { correct, reason };
-  } catch (e) {
-    return { correct: fallbackCorrect, reason: `DeepSeek call failed (${e.message}), used basic match instead.` };
+    if (typeof result?.correct !== 'boolean') return pending;
+    return { correct: result.correct, reason: String(result.reason || ''), source: 'deepseek' };
+  } catch {
+    return pending;
   }
 }
 
@@ -122,7 +101,7 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify(out));
     } catch (e) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ correct: false, reason: `Server error: ${e.message}` }));
+      res.end(JSON.stringify({ error: 'The grading service could not process the request.' }));
     }
     return;
   }
@@ -130,7 +109,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       ok: true,
-      deepseek: process.env.DEEPSEEK_API_KEY ? 'env key configured' : 'no key — local lenient grading only'
+      deepseek: process.env.DEEPSEEK_API_KEY ? 'env key configured' : 'no key — official answer matching and manual review'
     }));
     return;
   }

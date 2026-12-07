@@ -54,6 +54,7 @@
         await fetchSource('classes', () => sb.from('class_students').select('class_id, classes(id, name)').eq('student_id', uid).order('class_id'));
         const ids = cloud.classes.data.map(row => row.class_id).filter(Boolean);
         await Promise.all([
+          options.prepareData?.(),
           ids.length ? fetchSource('assignments', () => sb.from('assignments').select('id, title, instructions, class_id, due_date, classes(name)').in('class_id', ids).order('id')) : Promise.resolve(cloud.assignments = { data: [], status: cloud.classes.status === 'ready' ? 'ready' : 'unavailable' }),
           fetchSource('submissions', () => sb.from('assignment_submissions').select('assignment_id, correct, total, submitted_at').eq('student_id', uid).order('assignment_id')),
           fetchSource('sessions', () => sb.from('user_drill_sessions').select('client_session_id, ts, total, correct, dur, items, results, meta, created_at').eq('user_id', uid).gte('created_at', '2026-04-10T02:07:20Z').order('ts', { ascending: false }).order('client_session_id')),

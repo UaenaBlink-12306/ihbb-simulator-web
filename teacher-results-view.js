@@ -3,6 +3,11 @@
     const data = root.TeacherResults;
     const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const list = value => Array.isArray(value) ? value : [];
+    const homeworkScore = submission => {
+        const pending = Number(submission.pending_count) || 0;
+        const graded = submission.total > 0 ? `${submission.correct}/${submission.total} · ${Math.round(submission.correct / submission.total * 100)}%` : 'No graded answers yet';
+        return pending ? `${graded} · ${pending} pending` : graded;
+    };
     const ts = row => Number(row?.ts) || new Date(row?.created_at || '').getTime() || 0;
     let nextControl = 0;
 
@@ -20,9 +25,9 @@
                 const copy = `${avatar}<div class="item-copy"><span class="item-title">${esc(studentName || item.title || 'Homework')}</span><span class="item-meta">${esc(metadata)}</span></div>`;
                 const statusHtml = `<span class="status-pill ${status === 'Overdue' || status === 'Submitted late' ? 'overdue' : (submission ? 'done' : 'pending')}">${esc(status)}</span>`;
                 if (!submission) return `<div class="list-item">${copy}${statusHtml}</div>`;
-                const score = submission.total > 0 ? `${Math.round(submission.correct / submission.total * 100)}%` : '—';
+                const reviewBadge = submission.review_count ? `<span class="status-pill pending">${Number(submission.review_count)} to review</span>` : '';
                 return `<details class="teacher-result" data-homework-assignment="${esc(item.assignmentId)}" data-homework-student="${esc(studentId)}">
-                    <summary>${copy}${statusHtml}<span class="item-score">${esc(`${submission.correct}/${submission.total} · ${score}`)}</span></summary>
+                    <summary>${copy}${statusHtml}<span data-review-badge>${reviewBadge}</span><span class="item-score">${esc(homeworkScore(submission))}</span></summary>
                     <div class="teacher-result-body" data-homework-body><p class="muted">Open this review to load saved answers.</p></div>
                 </details>`;
             }
@@ -38,28 +43,34 @@
                 return `<div data-question-review>
                     <p class="muted">${esc(note)}</p>
                     <div class="teacher-result-summary"><span class="pill">${summary.correct} correct</span><span class="pill">${summary.missed} missed</span>
-                        ${summary.unknown ? `<span class="pill">${summary.unknown} results not recorded</span>` : ''}
+                        ${summary.unknown ? `<span class="pill">${summary.unknown} pending or unrecorded</span>` : ''}
                         ${summary.noAnswer ? `<span class="pill">${summary.noAnswer} blank answers</span>` : ''}
                         ${summary.averageBuzz === null ? '' : `<span class="pill">Average buzz ${summary.averageBuzz.toFixed(2)}s</span>`}
                     </div>
                     <div class="teacher-result-breakdown">${dimensions}</div>
                     <div class="teacher-result-tools">
-                        <div class="input-group"><label for="result-outcome-${control}">Show questions</label><select id="result-outcome-${control}" data-result-outcome><option value="all">All results</option><option value="missed">Missed only</option><option value="correct">Correct only</option><option value="unknown">Result not recorded</option></select></div>
+                        <div class="input-group"><label for="result-outcome-${control}">Show questions</label><select id="result-outcome-${control}" data-result-outcome><option value="all">All results</option>${rows.some(row => row.needsReview) ? '<option value="review">Needs teacher review</option>' : ''}<option value="missed">Missed only</option><option value="correct">Correct only</option><option value="unknown">Result not recorded</option></select></div>
                         <div class="input-group"><label for="result-search-${control}">Find a question or answer</label><input id="result-search-${control}" type="search" data-result-search placeholder="Search this review"></div>
                     </div>
                     <p class="muted" data-result-count aria-live="polite">Showing ${rows.length} of ${rows.length} questions</p>
                     <div class="teacher-result-questions">${rows.map(row => {
                         const outcome = row.correct === true ? 'correct' : (row.correct === false ? 'missed' : 'unknown');
-                        const label = outcome === 'unknown' ? 'Result not recorded' : (outcome === 'correct' ? 'Correct' : 'Missed');
+                        const label = row.pending ? 'Pending teacher review' : outcome === 'unknown' ? 'Result not recorded' : (outcome === 'correct' ? 'Correct' : 'Missed');
                         const tags = [row.category, row.era ? eraLabel(row.era) : '', row.source ? `Source: ${row.source}` : '', row.buzz === null ? '' : `Buzz: ${row.buzz.toFixed(2)}s`].filter(Boolean).join(' · ');
-                        return `<article class="teacher-result-question" data-outcome="${outcome}">
+                        return `<article class="teacher-result-question" data-outcome="${outcome}" data-needs-review="${!!row.needsReview}">
                             <div class="teacher-result-question-head"><strong>Question ${row.index}</strong><span class="status-pill ${outcome === 'correct' ? 'done' : (outcome === 'missed' ? 'overdue' : 'pending')}">${label}</span></div>
                             <p>${esc(row.question || `Question text not available${row.id ? ` (ID: ${row.id})` : ''}.`)}</p>
                             <div class="item-meta">${esc(tags)}</div>
                             <dl class="teacher-result-answers"><div><dt>Student's answer</dt><dd>${esc(row.answer === null ? 'Not recorded' : (row.answer.trim() ? row.answer : 'No answer entered'))}</dd></div><div><dt>Accepted answer</dt><dd>${esc(row.expected || 'Not available')}</dd></div></dl>
                             ${row.aliases.length ? `<p class="muted">Accepted alternatives: ${esc(row.aliases.join('; '))}</p>` : ''}
-                            ${row.teacherCorrected ? `<p class="muted">Teacher marked correct · System originally marked incorrect${row.reviewedAt ? ` · ${esc(formatDateTime(row.reviewedAt))}` : ''}</p>` : ''}
-                            ${canOverride && (row.correct === false || row.teacherCorrected) ? `<button class="btn ghost" type="button" data-grade-override="${esc(row.id)}" data-grade-action="${row.teacherCorrected ? 'reset' : 'correct'}">${row.teacherCorrected ? 'Undo teacher override' : 'Mark correct'}</button>` : ''}
+                            ${row.reason ? `<p class="muted">Grading reason: ${esc(row.reason)}</p>` : ''}
+                            ${row.needsReview && !row.pending ? '<p class="status-pill pending">Student requested review</p>' : ''}
+                            ${row.teacherCorrected ? `<p class="muted">Teacher ruled ${row.correct ? 'correct' : 'incorrect'}${row.reviewedAt ? ` · ${esc(formatDateTime(row.reviewedAt))}` : ''}</p>` : ''}
+                            ${canOverride && (row.correct === false || row.needsReview || row.teacherCorrected) ? `<div class="item-actions">
+                                ${row.correct !== true || row.needsReview ? `<button class="btn ghost" type="button" data-grade-override="${esc(row.id)}" data-grade-action="correct">Mark correct</button>` : ''}
+                                ${row.hasRuling && (row.needsReview || row.teacherCorrected && row.correct) ? `<button class="btn ghost" type="button" data-grade-override="${esc(row.id)}" data-grade-action="incorrect">Mark incorrect</button>` : ''}
+                                ${row.teacherCorrected ? `<button class="btn ghost" type="button" data-grade-override="${esc(row.id)}" data-grade-action="reset">Undo teacher ruling</button>` : ''}
+                            </div>` : ''}
                         </article>`;
                     }).join('')}</div>
                     <p class="muted teacher-result-empty" data-result-empty hidden>No questions match these filters.</p>
@@ -78,7 +89,7 @@
                 try {
                     if (!homeworkCache.has(key)) {
                         const promise = Promise.all([
-                            sb.from('assignment_submissions').select('assignment_id, student_id, correct, total, submitted_at, verified, attempts, grading_overrides')
+                            sb.from('assignment_submissions').select('assignment_id, student_id, correct, total, submitted_at, verified, attempts, grading_overrides, pending_count, review_count')
                                 .eq('assignment_id', assignmentId).eq('student_id', studentId).eq('verified', true).maybeSingle().abortSignal(abortSignal()),
                             sb.from('assignment_questions').select('question_id, question_text, answer_text, category, era, source, aliases')
                                 .eq('assignment_id', assignmentId).abortSignal(abortSignal())
@@ -93,16 +104,21 @@
                     const { submission, questions } = await homeworkCache.get(key);
                     const rows = data.homeworkRows(questions, submission);
                     const summary = data.rowSummary(rows);
-                    let note = `Verified homework score: ${submission.correct}/${submission.total}. Question results match saved responses against the current accepted answer and alternatives.`;
+                    let note = `Official homework score: ${homeworkScore(submission)}. ${Number(submission.review_count) || 0} answers need teacher review.`;
                     if (!list(submission.attempts).length) note += ' This older submission has no saved answers.';
-                    else if (summary.correct !== Number(submission.correct) || rows.length !== Number(submission.total)) note += ' The current answer key or saved question details differ from this submission; the verified score above is unchanged.';
+                    else if (summary.correct !== Number(submission.correct) || rows.length !== Number(submission.total) + Number(submission.pending_count || 0)) note += ' The current answer key or saved question details differ from this submission; the verified score above is unchanged.';
                     if (!target.isConnected) return;
                     const score = element.querySelector('.item-score');
-                    if (score) score.textContent = `${submission.correct}/${submission.total} · ${submission.total > 0 ? `${Math.round(submission.correct / submission.total * 100)}%` : '—'}`;
-                    const canOverride = summary.unknown === 0 && summary.correct === Number(submission.correct) && rows.length === Number(submission.total);
+                    if (score) score.textContent = homeworkScore(submission);
+                    const canOverride = summary.unknown === Number(submission.pending_count || 0) && summary.correct === Number(submission.correct) && rows.length === Number(submission.total) + Number(submission.pending_count || 0);
                     if (!canOverride) note += ' Teacher overrides require complete saved answers and a matching answer key.';
                     target.innerHTML = questionReviewHtml(rows, note, canOverride);
                     target.dataset.loaded = 'true';
+                    if (rows.some(row => row.needsReview)) {
+                        const review = target.querySelector('[data-question-review]');
+                        review.querySelector('[data-result-outcome]').value = 'review';
+                        filterQuestions(review);
+                    }
                 } catch (error) {
                     homeworkCache.delete(key);
                     if (!target.isConnected) return;
@@ -124,11 +140,11 @@
                 status.textContent = 'Saving teacher grade…';
                 body.prepend(status);
                 try {
-                    const { data: saved, error } = await sb.rpc('override_assignment_grade', {
+                    const { data: saved, error } = await sb.rpc('review_assignment_answer', {
                         p_assignment_id: element.dataset.homeworkAssignment,
                         p_student_id: element.dataset.homeworkStudent,
                         p_question_id: button.dataset.gradeOverride,
-                        p_mark_correct: button.dataset.gradeAction === 'correct'
+                        p_action: button.dataset.gradeAction
                     });
                     if (error) throw error;
                     if (!saved) throw new Error('The corrected grade was not returned. Please reload and try again.');
@@ -138,19 +154,22 @@
                         if (review.dataset.homeworkAssignment !== element.dataset.homeworkAssignment || review.dataset.homeworkStudent !== element.dataset.homeworkStudent) return;
                         delete review.querySelector('[data-homework-body]').dataset.loaded;
                         const score = review.querySelector('.item-score');
-                        if (score) score.textContent = `${saved.correct}/${saved.total} · ${saved.total > 0 ? `${Math.round(saved.correct / saved.total * 100)}%` : '—'}`;
+                        if (score) score.textContent = homeworkScore(saved);
+                        const badge = review.querySelector('[data-review-badge]');
+                        if (badge) badge.textContent = saved.review_count ? `${saved.review_count} to review` : '';
                     });
                     const outcome = body.querySelector('[data-result-outcome]')?.value || 'all';
                     const search = body.querySelector('[data-result-search]')?.value || '';
                     await loadHomework(element, true);
                     const review = body.querySelector('[data-question-review]');
                     if (review) {
-                        review.querySelector('[data-result-outcome]').value = outcome;
+                        const filter = review.querySelector('[data-result-outcome]');
+                        filter.value = Array.from(filter.options).some(option => option.value === outcome) ? outcome : 'all';
                         review.querySelector('[data-result-search]').value = search;
                         filterQuestions(review);
                         const message = document.createElement('p');
                         message.setAttribute('role', 'status');
-                        message.textContent = button.dataset.gradeAction === 'correct' ? 'Teacher correction saved. The official homework score has been updated.' : 'Teacher override undone. The original mark has been restored.';
+                        message.textContent = button.dataset.gradeAction === 'reset' ? 'Teacher ruling undone. The original mark has been restored.' : 'Teacher ruling saved. The official homework score has been updated.';
                         review.prepend(message);
                     }
                     document.querySelectorAll('[data-homework-assignment]').forEach(other => {
@@ -218,7 +237,7 @@
                 const cards = [...review.querySelectorAll('[data-outcome]')];
                 let visible = 0;
                 cards.forEach(card => {
-                    card.hidden = (outcome !== 'all' && card.dataset.outcome !== outcome) || !card.textContent.toLowerCase().includes(search);
+                    card.hidden = (outcome === 'review' ? card.dataset.needsReview !== 'true' : outcome !== 'all' && card.dataset.outcome !== outcome) || !card.textContent.toLowerCase().includes(search);
                     if (!card.hidden) visible++;
                 });
                 review.querySelector('[data-result-count]').textContent = `Showing ${visible} of ${cards.length} questions`;

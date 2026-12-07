@@ -24,6 +24,7 @@ const SUPABASE_URL = String(process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_
 const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '').trim();
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 12;
 const APP_TABLES = [
+  { name: 'grading_health_week', orderBy: 'checks.desc', limit: 1000 },
   { name: 'profiles', orderBy: 'created_at.desc', limit: 200 },
   { name: 'classes', orderBy: 'created_at.desc', limit: 200 },
   { name: 'class_students', orderBy: 'joined_at.desc', limit: 200 },

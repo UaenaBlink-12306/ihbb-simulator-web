@@ -17,6 +17,7 @@ import socket
 from urllib.parse import urlparse, quote, parse_qs
 
 import requests
+from answer_judge import judge_answer, parse_answer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ def env_int(name: str, default: int) -> int:
 
 
 APP_TABLES = [
+    {"name": "grading_health_week", "order_by": "checks.desc", "limit": 1000},
     {"name": "profiles", "order_by": "created_at.desc", "limit": 200},
     {"name": "classes", "order_by": "created_at.desc", "limit": 200},
     {"name": "class_students", "order_by": "joined_at.desc", "limit": 200},
@@ -97,61 +99,6 @@ def normalize(s: str) -> str:
 
 def normalize_compact(s: str) -> str:
     return "".join(ch.lower() for ch in (s or "") if ch.isalnum())
-
-
-def basic_match(user: str, expected: str, aliases: List[str]) -> bool:
-    nu = normalize_compact(user)
-    if not nu:
-        return False
-    if nu == normalize_compact(expected):
-        return True
-    for a in aliases or []:
-        if nu == normalize_compact(a):
-            return True
-    return False
-
-
-def levenshtein(a: str, b: str) -> int:
-    left = str(a or "")
-    right = str(b or "")
-    if not left:
-        return len(right)
-    if not right:
-        return len(left)
-
-    prev = list(range(len(right) + 1))
-    curr = [0] * (len(right) + 1)
-    for i, ch_left in enumerate(left, start=1):
-        curr[0] = i
-        for j, ch_right in enumerate(right, start=1):
-            cost = 0 if ch_left == ch_right else 1
-            curr[j] = min(
-                prev[j] + 1,
-                curr[j - 1] + 1,
-                prev[j - 1] + cost,
-            )
-        prev, curr = curr, prev
-    return prev[len(right)]
-
-
-def lenient_match(user: str, expected: str, aliases: List[str]) -> bool:
-    nu = normalize_compact(user)
-    if not nu:
-        return False
-
-    candidates = [expected, *(aliases or [])]
-    for candidate in candidates:
-        nc = normalize_compact(candidate)
-        if not nc:
-            continue
-        if nu == nc:
-            return True
-        max_len = max(len(nu), len(nc))
-        distance = levenshtein(nu, nc)
-        similarity = 1 - (distance / max_len) if max_len else 0
-        if (max_len <= 8 and distance <= 1) or (max_len <= 18 and distance <= 2) or similarity >= 0.88:
-            return True
-    return False
 
 
 def parse_json_from_content(content: str) -> Dict[str, Any]:
@@ -559,38 +506,44 @@ def grade_with_deepseek(payload: Dict[str, Any]) -> Dict[str, Any]:
     expected = str(payload.get("expected", payload.get("expected_answer", "")))
     aliases = payload.get("aliases", []) if isinstance(payload.get("aliases"), list) else []
     user_answer = str(payload.get("user_answer", payload.get("answer", "")))
-    strict = bool(payload.get("strict", True))
+    strict = bool(payload.get("strict", False))
     coach_enabled = bool(payload.get("coach_enabled", False))
     coach_only = bool(payload.get("coach_only", False))
     coach_depth = str(payload.get("coach_depth", "full"))
     supplied_correct = payload.get("correct") if isinstance(payload.get("correct"), bool) else None
     supplied_reason = str(payload.get("reason", payload.get("grade_reason", "")))
 
-    fallback_correct = lenient_match(user_answer, expected, aliases)
+    expected, aliases, instructions = parse_answer(expected, aliases, payload.get("instructions"))
+    local = judge_answer(user_answer, expected, aliases, instructions)
+    fallback_correct = local["correct"]
+    if coach_only and supplied_correct is None and fallback_correct is None:
+        return {**local, "coach": None}
+    if not coach_only and fallback_correct is not None and (not coach_enabled or fallback_correct):
+        return local
+
+    def fallback_result(code):
+        if coach_only and supplied_correct is not None:
+            reason = supplied_reason or "Previously graded."
+            return {"correct": supplied_correct, "reason": reason, "source": "fallback", "fallback_code": code,
+                    "coach": None if supplied_correct else fallback_coach(payload, supplied_correct, reason)}
+        if fallback_correct is not None:
+            return {**local, "coach": fallback_coach(payload, False, local["reason"]) if coach_enabled and not fallback_correct else None}
+        return {**local, "reason": "Grader unavailable. This answer needs review.", "source": "fallback", "fallback_code": code, "coach": None}
 
     if not DEEPSEEK_API_KEY:
-        locked_correct = supplied_correct if (coach_only and supplied_correct is not None) else fallback_correct
-        locked_reason = supplied_reason if coach_only and supplied_reason else "DEEPSEEK_API_KEY not set; used lenient matcher"
-        out = {
-            "correct": locked_correct,
-            "reason": locked_reason, "source": "fallback", "fallback_code": "PROVIDER_NOT_CONFIGURED"
-        }
-        if coach_enabled:
-            out["coach"] = None if locked_correct else fallback_coach(payload, locked_correct, out["reason"])
-        return out
+        return fallback_result("PROVIDER_NOT_CONFIGURED")
 
     try:
         if not coach_enabled:
             system = (
-                "You are an IHBB short-answer grader.\n"
-                "Be lenient on spelling and minor phonetic variations when the intended answer is clear.\n"
-                "If the student's wording is understandable and the phonics line up with the expected answer, mark it correct instead of penalizing small spelling mistakes.\n"
+                "You are an IHBB short-answer grader. Follow the official moderator instructions. Different rulers, regnal numbers and dates are different answers.\n"
+                "In strict mode require an official form or alias. Otherwise allow clear phonetic and spelling variants.\n"
                 "Return only JSON: {\"correct\": boolean, \"reason\": string}."
             )
             user = {
                 "question": question,
                 "expected": expected,
-                "aliases": aliases,
+                "aliases": aliases, "instructions": instructions,
                 "user_answer": user_answer,
                 "strict": strict,
             }
@@ -599,15 +552,9 @@ def grade_with_deepseek(payload: Dict[str, Any]) -> Dict[str, Any]:
                 {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
             ], max_tokens=220, timeout=12)
             if not isinstance(obj, dict) or not isinstance(obj.get("correct"), bool):
-                return {
-                    "correct": fallback_correct,
-                    "reason": "AI grading unavailable; used local answer matching.", "source": "fallback", "fallback_code": "PROVIDER_INVALID_JSON"
-                }
-            correct = bool(obj.get("correct"))
+                return fallback_result("PROVIDER_INVALID_JSON")
+            correct = obj["correct"]
             reason = str(obj.get("reason", ""))
-            if not correct and re.search(r"(spell|typo|phon|pronoun|misspell|capital)", reason, re.I) and lenient_match(user_answer, expected, aliases):
-                correct = True
-                reason = "Accepted with lenient spelling matching."
             return {"correct": correct, "reason": reason, "source": "deepseek"}
 
         if coach_only:
@@ -657,7 +604,7 @@ def grade_with_deepseek(payload: Dict[str, Any]) -> Dict[str, Any]:
             coach_only_user = {
                 "question": question,
                 "expected_answer": expected,
-                "aliases": aliases,
+                "aliases": aliases, "instructions": instructions,
                 "user_answer": user_answer,
                 "is_correct": locked_correct,
                 "reason": locked_reason,
@@ -722,7 +669,7 @@ def grade_with_deepseek(payload: Dict[str, Any]) -> Dict[str, Any]:
         coach_user = {
             "question": question,
             "expected_answer": expected,
-            "aliases": aliases,
+            "aliases": aliases, "instructions": instructions,
             "user_answer": user_answer,
             "category": str((payload.get("meta", {}) or {}).get("category", "")) if isinstance(payload.get("meta"), dict) else "",
             "strict": strict,
@@ -734,12 +681,7 @@ def grade_with_deepseek(payload: Dict[str, Any]) -> Dict[str, Any]:
             {"role": "user", "content": json.dumps(coach_user, ensure_ascii=False)},
         ], max_tokens=900, timeout=18)
         if not isinstance(obj, dict) or not isinstance(obj.get("correct"), bool):
-            reason = "Could not parse DeepSeek response; used fallback matcher"
-            return {
-                "correct": fallback_correct,
-                "reason": reason, "source": "fallback", "fallback_code": "PROVIDER_INVALID_JSON",
-                "coach": None if fallback_correct else fallback_coach(payload, fallback_correct, reason)
-            }
+            return fallback_result("PROVIDER_INVALID_JSON")
 
         correct = bool(obj.get("correct"))
         reason = str(obj.get("reason", ""))
@@ -748,22 +690,18 @@ def grade_with_deepseek(payload: Dict[str, Any]) -> Dict[str, Any]:
         coach = normalize_coach(obj.get("coach", obj), payload, correct, reason)
         return {"correct": correct, "reason": reason, "source": "deepseek", "coach": coach}
 
-    except requests.exceptions.Timeout as e:
-        log.error("DeepSeek API request timeout: %s", e)
-    except requests.exceptions.ConnectionError as e:
-        log.error("DeepSeek API connection error: %s", e)
-    except requests.exceptions.HTTPError as e:
-        log.error("DeepSeek API HTTP error: %s, response: %s", e, getattr(e.response, "text", ""))
-    except Exception as e:
-        log.exception("DeepSeek API unexpected error: %s", e)
-
-    reason = "LLM grading unavailable; used fallback matcher"
-    locked_correct = supplied_correct if (coach_only and supplied_correct is not None) else fallback_correct
-    out = {"correct": locked_correct, "reason": supplied_reason if coach_only and supplied_reason else reason,
-           "source": "fallback", "fallback_code": "PROVIDER_UNAVAILABLE"}
-    if coach_enabled:
-        out["coach"] = None if locked_correct else fallback_coach(payload, locked_correct, out["reason"])
-    return out
+    except requests.exceptions.Timeout:
+        code = "PROVIDER_TIMEOUT"
+    except requests.exceptions.ConnectionError:
+        code = "PROVIDER_NETWORK"
+    except requests.exceptions.HTTPError as exc:
+        code = f"PROVIDER_HTTP_{exc.response.status_code}" if exc.response is not None else "PROVIDER_HTTP"
+    except ValueError:
+        code = "PROVIDER_INVALID_JSON"
+    except Exception:
+        code = "PROVIDER_UNAVAILABLE"
+    log.warning("DeepSeek grading unavailable: %s", code)
+    return fallback_result(code)
 
 
 def analytics_num(value: Any, digits: int = None) -> Any:
@@ -2771,6 +2709,42 @@ def write_supabase_json(method: str, path: str, payload: Dict[str, Any], params:
     return data, response.headers
 
 
+def grade_homework_answer(payload, user_id, token):
+    pending = {"status": "pending", "correct": None, "source": "fallback", "fallback_code": "HOMEWORK_REVIEW",
+               "reason": "Your answer will be saved for teacher review."}
+    assignment = str(payload.get("assignment_id") or "")
+    question_id = str(payload.get("question_id") or "")
+    attempt = str(payload.get("client_attempt_id") or "")
+    answer = str(payload.get("user_answer", payload.get("answer", "")))
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", assignment) or not question_id or not 0 < len(attempt) <= 120 or len(answer) > 500:
+        return pending
+    try:
+        response = requests.get(f"{SUPABASE_URL}/rest/v1/assignment_questions",
+                                headers={"Authorization": f"Bearer {token}", "apikey": SUPABASE_SERVICE_ROLE_KEY},
+                                params={"assignment_id": "eq." + assignment, "question_id": "eq." + question_id,
+                                        "select": "question_text,answer_text,aliases", "limit": "1"}, timeout=5)
+        response.raise_for_status()
+        rows = response.json()
+        if not rows:
+            return pending
+        q = rows[0]
+        verdict = grade_with_deepseek({"question": q["question_text"], "expected": q["answer_text"],
+                                       "aliases": q.get("aliases") or [], "user_answer": answer})
+        if not isinstance(verdict.get("correct"), bool):
+            return verdict
+        saved, _ = write_supabase_json("POST", "/rest/v1/rpc/save_assignment_ruling", {
+            "p_assignment": assignment, "p_student": user_id, "p_question": question_id, "p_attempt": attempt,
+            "p_answer": answer, "p_correct": verdict["correct"], "p_reason": str(verdict.get("reason") or ""),
+            "p_expected": q["answer_text"], "p_aliases": q.get("aliases") or [], "p_prompt": q["question_text"]
+        })
+        if not isinstance(saved, dict) or not isinstance(saved.get("correct"), bool):
+            return pending
+        return {**verdict, **saved, "status": "correct" if saved["correct"] else "incorrect"}
+    except (ValueError, KeyError, RuntimeError, requests.RequestException):
+        log.warning("Unable to verify homework ruling")
+        return pending
+
+
 def purge_expired_resolved_app_feedback(retention_days: int = 30) -> int:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, int(retention_days)))).isoformat()
     data, _ = write_supabase_json(
@@ -3184,7 +3158,9 @@ PUBLIC_ROOT_FILES = {
     "onboarding.html", "profile.html", "app.js", "student.js", "teacher.js", "livebee.js",
     "admin.js", "login.js", "onboarding.js", "profile.js", "avatar-catalog.js", "config.js",
     "dashboard-feedback.js", "set-builder-quality.js", "set-builder-source.js", "theme.js",
-    "styles.css", "questions.json", "bowl-topics.js",
+    "styles.css", "questions.json", "questions-start.json", "bowl-topics.js", "lib/answer-judge.js",
+    "assignment-json.js", "session-review.js", "question-set-review.js", "question-set-review.css",
+    "teacher-results.js", "teacher-results-view.js", "teacher-results.css",
     "coach-context.js", "coach-preview.js", "coach-preview.css", "coach-era.js", "assignment-progress.js",
     "favicon.ico", "favicon.svg", "manifest.json", "lib/client-security.js", "lib/no-autofill.js",
 }
@@ -3518,7 +3494,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path in ("/grade", "/api/grade"):
-            result = grade_with_deepseek(payload)
+            if payload.get("assignment_id") and not payload.get("coach_enabled"):
+                result = grade_homework_answer(payload, user_id, access_token_from_headers(self.headers))
+            else:
+                result = grade_with_deepseek(payload)
         elif parsed.path in ("/analytics-insights", "/api/analytics-insights"):
             result = analytics_insights_with_deepseek(payload)
         elif parsed.path in ("/coach-chat", "/api/coach-chat"):

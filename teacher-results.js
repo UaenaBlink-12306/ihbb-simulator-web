@@ -21,19 +21,22 @@
             const q = byId.get(id);
             const attempt = attempts.get(id);
             const hasAnswer = !!attempt && Object.prototype.hasOwnProperty.call(attempt, 'answer');
-            const aliases = list(q?.aliases).map(text);
+            const aliases = list(attempt?.aliases || q?.aliases).map(text);
             const accepted = [q?.answer_text, ...aliases].filter(value => value !== undefined && value !== null);
-            const systemCorrect = q && hasAnswer && accepted.length
+            const hasRuling = attempt && Object.prototype.hasOwnProperty.call(attempt, 'system_correct');
+            const systemCorrect = hasRuling ? (typeof attempt.system_correct === 'boolean' ? attempt.system_correct : null) : q && hasAnswer && accepted.length
                 ? accepted.some(value => answerKey(value) === answerKey(attempt.answer))
                 : null;
             const override = submission?.grading_overrides?.[id];
-            const teacherCorrected = override?.active === true && override?.correct === true;
-            const correct = teacherCorrected ? true : systemCorrect;
+            const teacherCorrected = override?.active === true && typeof override?.correct === 'boolean';
+            const correct = teacherCorrected ? override.correct : systemCorrect;
             return {
                 id, index: index + 1,
-                question: text(q?.question_text), expected: text(q?.answer_text),
+                question: text(attempt?.question_text || q?.question_text), expected: text(attempt?.expected_answer || q?.answer_text),
                 answer: hasAnswer ? text(attempt.answer) : null,
-                correct, systemCorrect, teacherCorrected,
+                correct, systemCorrect, teacherCorrected, hasRuling,
+                pending: hasRuling && correct === null, needsReview: !teacherCorrected && (attempt?.review_requested === true || (hasRuling && correct === null)),
+                reason: hasRuling ? text(attempt.reason) : '',
                 reviewedAt: text(override?.reviewed_at),
                 category: text(q?.category), era: text(q?.era), source: text(q?.source), aliases,
                 buzz: number(attempt?.buzz_seconds) > 0 ? number(attempt.buzz_seconds) : null
