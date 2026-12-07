@@ -40,6 +40,7 @@
 </head>
 
 <body class="app-dashboard-view app-student-view">
+    <a class="skip-link" href="#main-content">Skip to main content</a>
     <div class="shell dashboard-shell">
         <header class="page-hero">
             <div class="hero-copy">
@@ -136,6 +137,7 @@
             </div>
         </nav>
 
+        <main id="main-content" class="main-content" tabindex="-1">
         <section id="tab-classes" class="view">
             <div class="card section-card">
                 <div class="section-head">
@@ -231,7 +233,7 @@
         <section id="tab-coach" class="view">
             <div class="mistake-notebook-page" data-notebook-surface="primary">
                 <div class="mistake-notebook-layout">
-                    <main class="mistake-notebook-surface">
+                    <div class="mistake-notebook-surface">
                         <header class="mistake-notebook-header">
                             <div class="mistake-notebook-heading">
                                 <span class="mistake-notebook-icon" aria-hidden="true">
@@ -269,7 +271,7 @@
                             </div>
                             <div id="coach-note-list" class="coach-list" aria-live="polite"></div>
                         </section>
-                    </main>
+                    </div>
                 </div>
             </div>
         </section>
@@ -930,6 +932,21 @@
                     <div class="list-container">
                         <div class="whatsnew-groups">
                             <details class="whatsnew-group" open>
+                                <summary class="whatsnew-group-summary">
+                                    <span class="whatsnew-group-title">Version 5.11.1</span>
+                                    <span class="whatsnew-group-meta">December 7, 2026 • 1 update</span>
+                                </summary>
+                                <div class="whatsnew-group-list">
+                                    <div class="list-item">
+                                        <div>
+                                            <h3 style="margin:0 0 4px;">Skip straight to the main content</h3>
+                                            <div class="pill">December 7, 2026</div>
+                                            <p class="muted" style="margin: 8px 0 0;">Press Tab when you open a dashboard or Practice Hub to jump past navigation and into the current view.</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </details>
+                            <details class="whatsnew-group">
                                 <summary class="whatsnew-group-summary">
                                     <span class="whatsnew-group-title">Version 5.11.0</span>
                                     <span class="whatsnew-group-meta">October 28, 2026 • 2 updates</span>
@@ -2384,6 +2401,7 @@
                 </div>
             </div>
         </section>
+        </main>
     </div>
 
     <div id="coach-preview-backdrop" class="coach-preview-backdrop" hidden></div>
