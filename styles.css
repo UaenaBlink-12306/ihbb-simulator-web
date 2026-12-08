@@ -14120,6 +14120,7 @@ html[data-theme="light"] :is(.admin-inline-code, .admin-table-details pre) {
 .library-bowl-context { color: var(--ink); overflow-wrap: anywhere; }
 .library-bowl-clue { margin: 6px 0 10px; line-height: 1.6; min-width: 220px; max-width: 520px; }
 #lib-bowl-sets[hidden], #lib-question-results[hidden], #lib-practice-filtered[hidden] { display: none !important; }
+#lib-pagination[hidden], #lib-table-frame[hidden] { display: none !important; }
 .library-bowl-set-list { display: grid; gap: 18px; }
 .library-bowl-set { min-width: 0; overflow-wrap: anywhere; }
 .library-bowl-set-heading { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }

@@ -6524,8 +6524,13 @@ function syncLibraryBowlControls() {
     });
   }
   const field = $('lib-bowl-topic-field'); if (field) field.hidden = !toggle.checked;
-  const search = $('lib-search'); if (search) search.placeholder = toggle.checked ? 'Search sets by topic or packet…' : 'Search question/answer…';
+  const search = $('lib-search');
+  if (search) {
+    search.placeholder = toggle.checked ? 'Search sets by topic or packet…' : 'Search question/answer…';
+    search.setAttribute('aria-label', toggle.checked ? 'Search sets by topic or packet' : 'Search questions and answers');
+  }
   const practiceFiltered = $('lib-practice-filtered'); if (practiceFiltered) practiceFiltered.hidden = toggle.checked;
+  const practiceHelp = $('lib-practice-help'); if (practiceHelp) practiceHelp.hidden = toggle.checked;
 }
 function libraryMatchingEntries() {
   return IHBBBowlTopics.libraryEntries(getActiveSet(), {
@@ -6621,28 +6626,19 @@ $('lib-page-next')?.addEventListener('click', () => {
   $('lib-pagination')?.scrollIntoView({ block: 'nearest' });
 });
 
-// Quick-start practice with current Library filters
-$('lib-practice-filtered')?.addEventListener('click', () => {
+// Launch from exactly the same unpaginated matches the Library displays.
+function practiceLibraryMatches() {
   if ($('lib-third-quarter-only')?.checked) return;
-
-  App.filters.bowlTopic = '';
-  renderBowlTopicPicker();
-  const rc = ($('lib-filter-cat') && $('lib-filter-cat').value) || '';
-  const re = ($('lib-filter-era') && $('lib-filter-era').value) || '';
-  const fc = $('filter-cat'); if (fc) fc.value = rc; App.filters.cat = rc;
-  App.filters.era = re;
-  App.filters.eras = re ? [re] : [];
-  App.filters.cats = rc ? [rc] : [];
-  try {
-    const set = getActiveSet();
-    const cats = set ? [...new Set(set.items.map(it => it.meta?.category || '').filter(Boolean))] : [];
-    const eras = set ? sortEraCodes([...new Set(set.items.map(it => it.meta?.era || '').filter(Boolean))]) : [];
-    renderCategoryChips(cats);
-    renderEraChips(eras);
-  } catch { }
-  navSet('nav-setup'); SHOW('view-setup');
-  toast(rc ? `Region set to ${rc}` : 'All regions selected');
-});
+  const items = libraryMatchingEntries().map(({ it }) => it);
+  if (!items.length) return;
+  // A Library drill is independent of any saved assignment or full-topic launch.
+  ActiveAssignmentLaunch = null;
+  AssignmentSessionActive = false;
+  App.sessionOverrideItems = items;
+  App.sessionOverrideBowlTopic = null;
+  startSession();
+}
+$('lib-practice-filtered')?.addEventListener('click', practiceLibraryMatches);
 
 function closeLibraryQuestionModal() {
   const modal = $('library-question-modal');
@@ -6729,21 +6725,33 @@ function renderLibraryTable() {
   if ($('lib-results-description')) $('lib-results-description').textContent = packagedSets
     ? 'Each result is one complete original topic set. Open a set to read every question and answer.'
     : 'Current filtered results.';
-  if (packagedSets) { renderLibraryBowlSets(); return; }
-  const set = getActiveSet(); const tb = document.querySelector('#tbl-lib tbody'); if (!tb) return;
-  tb.innerHTML = '';
-  if (!set) {
-    const summary = $('lib-pagination-summary'); if (summary) summary.textContent = 'Showing 0 questions';
-    const status = $('lib-page-status'); if (status) status.textContent = 'Page 1 of 1';
-    const prev = $('lib-page-prev'); if (prev) prev.disabled = true;
-    const next = $('lib-page-next'); if (next) next.disabled = true;
-    renderMobileRecordList('lib-mobile-list', [], 'No set selected', 'Choose a question set above to browse its questions.');
+  if (packagedSets) {
+    const pagination = $('lib-pagination');
+    if (pagination) pagination.hidden = false;
+    renderLibraryBowlSets();
     return;
   }
-  const thirdQuarterOnly = !!$('lib-third-quarter-only')?.checked;
-  const isStudyLaterSet = String(set.id || '') === STUDY_LATER_SET_ID;
-  const mobileCards = [];
+  const set = getActiveSet();
+  const tb = document.querySelector('#tbl-lib tbody');
+  if (!tb) return;
+  tb.innerHTML = '';
   const matchingEntries = libraryMatchingEntries();
+  const hasMatches = matchingEntries.length > 0;
+  const button = $('lib-practice-filtered');
+  if (button) button.disabled = !hasMatches;
+  const table = $('lib-table-frame');
+  if (table) table.hidden = !hasMatches;
+  const empty = $('lib-empty-status');
+  if (empty) {
+    const message = hasMatches ? '' : !set ? 'Choose a question set to see its questions.'
+      : !set.items.length ? 'This set is empty. Choose another question set to practice.'
+      : 'No questions match. Try a different search or clear a filter.';
+    if (empty.textContent !== message) empty.textContent = message;
+  }
+  const pagination = $('lib-pagination');
+  if (pagination) pagination.hidden = !hasMatches;
+  const isStudyLaterSet = String(set?.id || '') === STUDY_LATER_SET_ID;
+  const mobileCards = [];
   const pageCount = Math.max(1, Math.ceil(matchingEntries.length / LIBRARY_PAGE_SIZE));
   LibraryPage = Math.max(1, Math.min(LibraryPage, pageCount));
   const pageStart = (LibraryPage - 1) * LIBRARY_PAGE_SIZE;
@@ -6772,11 +6780,12 @@ function renderLibraryTable() {
   const visibleStart = matchingEntries.length ? pageStart + 1 : 0;
   const visibleEnd = Math.min(pageStart + pageEntries.length, matchingEntries.length);
   const summary = $('lib-pagination-summary');
-  if (summary) summary.textContent = `Showing ${visibleStart.toLocaleString()}–${visibleEnd.toLocaleString()} of ${matchingEntries.length.toLocaleString()} ${thirdQuarterOnly ? 'third-quarter question entries' : 'matching questions'}`;
+  if (summary) summary.textContent = `Showing ${visibleStart.toLocaleString()}–${visibleEnd.toLocaleString()} of ${matchingEntries.length.toLocaleString()} matching questions`;
   const status = $('lib-page-status'); if (status) status.textContent = `Page ${LibraryPage.toLocaleString()} of ${pageCount.toLocaleString()}`;
   const prev = $('lib-page-prev'); if (prev) prev.disabled = LibraryPage <= 1;
   const next = $('lib-page-next'); if (next) next.disabled = LibraryPage >= pageCount;
-  renderMobileRecordList('lib-mobile-list', mobileCards, 'No questions match', 'Try broadening the search term or clearing one of the active filters.');
+  if (hasMatches) renderMobileRecordList('lib-mobile-list', mobileCards);
+  else if ($('lib-mobile-list')) $('lib-mobile-list').replaceChildren();
 }
 
 // Help overlay

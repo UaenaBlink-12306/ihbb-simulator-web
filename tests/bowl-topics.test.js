@@ -110,3 +110,42 @@ test('native Asia Word packets expose their original complete topic order', () =
   assert.match(questions[0].answer, /steel/i);
   assert.match(questions[1].answer, /Pittsburgh/);
 });
+
+test('Library quick launch uses every match, not Setup filters or the visible page', () => {
+  const vm = require('node:vm');
+  const app = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
+  const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const items = Array.from({ length: 120 }, (_, i) => ({
+    id: 'c' + i, question: 'Carthage clue', answer: 'Punic Wars', meta: { category: 'Africa', era: '01', source: 'original' }
+  }));
+  const set = { items: [...items, { id: 'rome', question: 'Latium clue', answer: 'Rome', meta: { category: 'Europe', era: '01', source: 'generated' } }] };
+  const controls = {
+    'lib-third-quarter-only': { checked: false }, 'lib-search': { value: 'Carthage' },
+    'lib-filter-cat': { value: 'Africa' }, 'lib-filter-era': { value: '01' }
+  };
+  const state = { filters: { src: 'generated', bowlTopic: 'old' }, size: 10, sessionOverrideBowlTopic: { id: 'old' } };
+  const context = vm.createContext({
+    $: id => controls[id], App: state, IHBBBowlTopics: topics, getActiveSet: () => set,
+    ActiveAssignmentLaunch: { title: 'Unrelated' }, AssignmentSessionActive: true
+  });
+  let launches = 0;
+  context.startSession = () => { launches++; context.buildPool(); };
+  vm.runInContext(section('function libraryMatchingEntries()', 'function libraryMatchingSets()')
+    + section('function buildPool()', 'const shuffle')
+    + section('function practiceLibraryMatches()', "$('lib-practice-filtered')?.addEventListener('click', practiceLibraryMatches);"), context);
+  controls['lib-search'].value = 'does not match';
+  context.practiceLibraryMatches();
+  controls['lib-search'].value = 'Carthage';
+  controls['lib-third-quarter-only'].checked = true;
+  context.practiceLibraryMatches();
+  assert.equal(launches, 0);
+  assert.equal(context.AssignmentSessionActive, true);
+  controls['lib-third-quarter-only'].checked = false;
+  context.practiceLibraryMatches();
+  assert.equal(launches, 1);
+  assert.deepEqual(Array.from(state.pool, it => it.id), items.map(it => it.id));
+  assert.equal(state.size, 10);
+  assert.equal(state.filters.src, 'generated');
+  assert.equal(state.sessionOverrideBowlTopic, null);
+  assert.equal(context.ActiveAssignmentLaunch, null);
+});

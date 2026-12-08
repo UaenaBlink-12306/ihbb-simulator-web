@@ -526,15 +526,16 @@
             <div class="pill">Eras: <span id="lib-eras">—</span></div>
           </div>
           <div class="inline-form">
-            <input id="lib-search" type="text" placeholder="Search question/answer…" style="flex:1 1 auto">
+            <input id="lib-search" type="text" aria-label="Search questions and answers" placeholder="Search question/answer…" style="flex:1 1 auto">
             <select id="lib-filter-cat" style="min-width:160px">
               <option value="">All regions</option>
             </select>
             <select id="lib-filter-era" style="min-width:140px">
               <option value="">All eras</option>
             </select>
-            <button id="lib-practice-filtered" class="btn pri">Practice filtered</button>
+            <button id="lib-practice-filtered" class="btn pri" type="button" aria-describedby="lib-practice-help" disabled>Practice matches</button>
           </div>
+          <p id="lib-practice-help" class="muted" style="margin:0;">Starts a drill from these matches using your Setup session length.</p>
           <div id="lib-bowl-controls" class="library-bowl-controls" hidden>
             <label class="pill" for="lib-third-quarter-only"><input id="lib-third-quarter-only" type="checkbox"> Show third-quarter sets only</label>
             <div id="lib-bowl-topic-field" class="input-group" hidden>
@@ -556,7 +557,8 @@
         </div>
         <div id="lib-bowl-sets" class="library-bowl-set-list" hidden></div>
         <div id="lib-question-results">
-        <div class="table-frame library-table-frame">
+        <p id="lib-empty-status" class="muted" role="status" style="margin:0;"></p>
+        <div id="lib-table-frame" class="table-frame library-table-frame">
           <table id="tbl-lib">
             <thead>
               <tr>
