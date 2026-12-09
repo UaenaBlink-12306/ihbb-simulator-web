@@ -5431,6 +5431,8 @@ async function initWrongBankSync() {
   }
 }
 function srsAddWrong(item) {
+  // A saved snapshot can have the same ID as an edited bank question.
+  if (item?.reviewSnapshot) return;
   const qid = normalizeQuestionId(item?.id);
   if (!qid) return;
   const s = getSRS(); const now = Date.now();
@@ -5457,7 +5459,9 @@ function srsMark(itemId, isRight) {
 function srsDueList() { const s = getSRS(); const now = Date.now(); return Object.entries(s).filter(([_, rec]) => (rec.dueAt || 0) <= now).map(([id]) => id); }
 
 /********************* Session Flow *********************/
-function startSession() {
+function startSession({ reviewItems = null } = {}) {
+  const retryingReview = Array.isArray(reviewItems) && reviewItems.length > 0;
+  if (retryingReview && (ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive)) return;
   if (ActiveAssignmentLaunch) {
     const saved = AssignmentProgress.read(StorageScopeUserId, ASSIGNMENT_ID, ActiveAssignmentLaunch.retryMode);
     if (AssignmentProgress.matches(saved, ActiveAssignmentLaunch.items)) { resumeAssignment(saved); return; }
@@ -5467,16 +5471,17 @@ function startSession() {
   const set = getActiveSet();
   const practicingWrongBank = isWrongBankPracticeEnabled();
   const hasSessionOverride = Array.isArray(App.sessionOverrideItems) && App.sessionOverrideItems.length > 0;
-  if (!set && !practicingWrongBank && !hasSessionOverride) { toast('No active set'); return; }
-  if (practicingWrongBank && !hasSessionOverride && !wrongRecords().length) {
+  if (!set && !practicingWrongBank && !hasSessionOverride && !retryingReview) { toast('No active set'); return; }
+  if (practicingWrongBank && !hasSessionOverride && !retryingReview && !wrongRecords().length) {
     alert('Your mistake notebook is empty.');
     toast('Mistake Notebook empty');
     return;
   }
   App.correct = 0; App.sessionBuzzTimes = []; App.resultsCorrect = []; App.submittedAnswers = []; App.i = 0; App.phase = 'idle'; App.curItem = null;
   App.sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  App.sessionSetId = !AssignmentSessionActive && !practicingWrongBank ? String(set?.savedSetId || '') : '';
-  App.sessionSetTitle = String(set?.name || '');
+  App.sessionSetId = !retryingReview && !AssignmentSessionActive && !practicingWrongBank ? String(set?.savedSetId || '') : '';
+  App.sessionSetTitle = retryingReview ? 'Session misses' : String(set?.name || '');
+  App.sessionReviewRetry = retryingReview;
   App.submitBusy = false;
   clearCoachCard();
   const ans = $('answer'); if (ans) ans.textContent = '';
@@ -5488,7 +5493,10 @@ function startSession() {
   syncStudyLaterButton();
   if (App._cdIv) { clearInterval(App._cdIv); App._cdIv = null; }
 
-  if (practicingWrongBank && !hasSessionOverride) {
+  if (retryingReview) {
+    App.pool = reviewItems.slice();
+    App.order = App.pool.map((_, index) => index);
+  } else if (practicingWrongBank && !hasSessionOverride) {
     // The notebook set already carries every tracked mistake (with due-first ordering),
     // so the pool is just that set narrowed by the active region/era/source filters.
     const notebookPool = set ? buildFilteredPoolFromSet(set) : [];
@@ -5505,7 +5513,7 @@ function startSession() {
     buildPool(); if (!App.pool.length) { toast('No items in pool with current filters'); return; }
     App.order = sampleIndices(App.pool.length, App.size);
   }
-  App.sessionBowlTopic = hasSessionOverride ? (App.sessionOverrideBowlTopic || null) : getSelectedBowlTopic();
+  App.sessionBowlTopic = retryingReview ? null : hasSessionOverride ? (App.sessionOverrideBowlTopic || null) : getSelectedBowlTopic();
   App.sessionOverrideBowlTopic = null;
   if (App.sessionBowlTopic) App.order = App.pool.map((_, index) => index);
   renderPracticeBowlTopic();
@@ -5610,7 +5618,7 @@ function markWrong() {
 function finishMark(isRight) {
   saveAssignmentProgress();
   unlockPracticeAfterGrade();
-  if (isWrongBankPracticeEnabled()) srsMark(App.curItem.id, isRight);
+  if (!App.sessionReviewRetry && isWrongBankPracticeEnabled()) srsMark(App.curItem.id, isRight);
   if (Settings.autoAdvance) {
     setPracticeButtons({ buzz: false, next: false, right: false, wrong: false, replay: true, alias: true, flag: true });
     const delay = clamp(parseInt(($('autoAdvanceDelay') && $('autoAdvanceDelay').value) || '1', 10), 0, 5);
@@ -6044,8 +6052,72 @@ function renderMobileRecordList(containerId, cards, emptyTitle, emptyCopy) {
   container.innerHTML = cards.join('');
 }
 
+function getSessionReviewRetry(record) {
+  const items = [];
+  let unavailable = 0;
+  if (ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive ||
+      (Array.isArray(record?.meta) && record.meta.some(row => row?.activity_type === 'homework' || row?.assignment_id))) {
+    return { items, message: 'Retry assigned questions from the student dashboard.' };
+  }
+  const ids = Array.isArray(record?.items) ? record.items : [];
+  const results = Array.isArray(record?.results) ? record.results : [];
+  const missedPositions = ids.flatMap((_, index) => results[index] === false ? [index] : []);
+  if (!missedPositions.length) {
+    const message = !record ? 'Complete a practice session to retry its misses here.'
+      : ids.length && ids.length === Number(record.total) && ids.every((_, index) => results[index] === true)
+        ? 'No misses in this session.'
+        : 'No individually graded misses are available for this session.';
+    return { items, message };
+  }
+
+  const libraryById = libraryItemsById();
+  const notebook = getSRS() || {};
+  for (const index of missedPositions) {
+    const id = String(ids[index] || '').trim();
+    if (!id) { unavailable++; continue; }
+    const snapshot = record.meta?.[index] || {};
+    const question = String(snapshot.question_text || '').trim();
+    const answer = String(snapshot.expected_answer || '').trim();
+    const bankItem = libraryById.get(id);
+    const memo = Object.hasOwn(notebook, id) ? notebook[id] : null;
+    const savedItem = memo?.q && memo?.answer
+      ? normalizeRemediationItem({ id, question: memo.q, answer: memo.answer, aliases: memo.aliases, meta: memo })
+      : null;
+    const matchesSnapshot = item => item?.question && item?.answer &&
+      (!question || item.question.trim() === question) && (!answer || item.answer.trim() === answer);
+    const unchanged = [bankItem, savedItem].find(matchesSnapshot);
+    const item = unchanged
+      ? { ...unchanged, aliases: [...(unchanged.aliases || [])], meta: { ...unchanged.meta } }
+      : normalizeRemediationItem({ id, question, answer, meta: snapshot });
+    if (item) items.push(unchanged ? item : { ...item, reviewSnapshot: true });
+    else unavailable++;
+  }
+  const message = unavailable
+    ? `${items.length} of ${missedPositions.length} missed questions available. Some saved questions could not be recovered.`
+    : `Retry only the ${items.length === 1 ? 'question' : items.length + ' questions'} you missed in this session.`;
+  return { items, message };
+}
+
+let displayedSessionReview = null;
+function renderSessionReviewRetry(record) {
+  const button = $('btn-review-misses');
+  const status = $('review-retry-status');
+  if (!button || !status) return;
+  const { items, message } = getSessionReviewRetry(record);
+  displayedSessionReview = { scope: KEY_SESS, items };
+  button.disabled = !items.length;
+  status.textContent = message;
+}
+
+function retrySessionReviewMisses() {
+  if (displayedSessionReview?.scope !== KEY_SESS || !displayedSessionReview.items.length) return;
+  startSession({ reviewItems: displayedSessionReview.items });
+}
+
 function renderHistory() {
-  const arr = JSON.parse(localStorage.getItem(KEY_SESS) || '[]');
+  const history = safeReadJson(KEY_SESS, []);
+  const arr = Array.isArray(history) ? history : [];
+  renderSessionReviewRetry(arr[0]);
   const tb = document.querySelector('#tbl-history tbody'); if (!tb) return;
   tb.innerHTML = '';
   if (arr[0]) {
@@ -6436,7 +6508,7 @@ $('btn-clear-wrong')?.addEventListener('click', () => {
   renderWrongBank();
   toast('Mistake Notebook cleared');
 });
-$('btn-review-misses')?.addEventListener('click', reviewMissedNow);
+$('btn-review-misses')?.addEventListener('click', retrySessionReviewMisses);
 $('btn-practice-due')?.addEventListener('click', reviewMissedNow);
 $('wrong-refresh')?.addEventListener('click', async () => {
   await initWrongBankSync();

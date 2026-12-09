@@ -99,3 +99,98 @@ test('practice set identity survives cloud normalization with question snapshots
     assert.equal(normalized.meta[0].set_id, set.id);
     assert.equal(review.completed(set, normalized, 'alice'), true);
 });
+
+function runPracticeReviewHarness({ library = [], notebook = {}, assignment = '' } = {}) {
+    const source = fs.readFileSync(require.resolve('../app.js'), 'utf8');
+    const elements = { 'btn-review-misses': {}, 'review-retry-status': {} };
+    const launches = [];
+    const map = new Map(library.map(item => [item.id, item]));
+    const context = vm.createContext({
+        ASSIGNMENT_ID: assignment, AssignmentSessionActive: false, ActiveAssignmentLaunch: null,
+        KEY_SESS: 'test-practice', libraryItemsById: () => map, getSRS: () => notebook,
+        normalizeRemediationItem: item => item.id && item.question && item.answer ? { ...item, aliases: item.aliases || [] } : null,
+        $: id => elements[id], startSession: options => launches.push(options)
+    });
+    vm.runInContext(source.slice(source.indexOf('function getSessionReviewRetry('), source.indexOf('function renderHistory(')), context);
+    return { context, elements, launches, map, source };
+}
+
+test('practice review retries only explicit misses in original order, with saved text for missing or edited items', () => {
+    const loaded = { id: 'c', question: 'City of Dido?', answer: 'Carthage', aliases: ['Qart Hadasht'], meta: {} };
+    const { context, elements, launches, map } = runPracticeReviewHarness({
+        library: [loaded, { id: 'e', question: 'New question?', answer: 'New answer', aliases: ['Not the old alias'] }],
+        notebook: { other: { q: 'Historical notebook entry?', answer: 'Elsewhere' } }
+    });
+    const record = {
+        items: ['c', 'ok', 'e', 'unloaded', 'unknown', 'missing'],
+        results: [false, true, false, false, null, false],
+        total: 6,
+        meta: [
+            { question_text: 'City of Dido?', expected_answer: 'Carthage' },
+            {}, { question_text: 'Old question?', expected_answer: 'Old answer' },
+            { question_text: 'Archived question?', expected_answer: 'Archived answer' }
+        ]
+    };
+    context.renderSessionReviewRetry(record);
+    assert.equal(elements['btn-review-misses'].disabled, false);
+    assert.match(elements['review-retry-status'].textContent, /3 of 4 missed questions/);
+    map.clear(); // Click launches exactly the review that was rendered.
+    context.retrySessionReviewMisses();
+    const items = JSON.parse(JSON.stringify(launches[0].reviewItems));
+    assert.deepEqual(items.map(x => [x.id, x.answer, x.aliases]), [
+        ['c', 'Carthage', ['Qart Hadasht']], ['e', 'Old answer', []], ['unloaded', 'Archived answer', []]
+    ]);
+    assert.deepEqual(items.map(x => !!x.reviewSnapshot), [false, true, true]);
+    context.KEY_SESS = 'different-account';
+    context.retrySessionReviewMisses();
+    assert.equal(launches.length, 1);
+});
+
+test('practice review distinguishes no history, perfect, ungraded legacy and assignment sessions', () => {
+    const { context, elements, launches } = runPracticeReviewHarness();
+    const cases = [
+        [undefined, /Complete a practice session/],
+        [{ items: ['1'], results: [true], total: 1 }, /No misses/],
+        [{ items: ['1', '2'], results: [true], total: 2 }, /No individually graded misses/],
+        [{ items: ['1'], results: [false], meta: [{ activity_type: 'homework' }] }, /student dashboard/],
+        [{ items: ['1'], results: [false] }, /0 of 1 missed questions/]
+    ];
+    for (const [record, label] of cases) {
+        context.renderSessionReviewRetry(record);
+        assert.equal(elements['btn-review-misses'].disabled, true);
+        assert.match(elements['review-retry-status'].textContent, label);
+        context.retrySessionReviewMisses();
+    }
+    assert.equal(launches.length, 0);
+    const assignment = runPracticeReviewHarness({ assignment: 'active-assignment' });
+    assert.match(assignment.context.getSessionReviewRetry({ items: [], results: [] }).message, /student dashboard/);
+});
+
+test('latest-session retry starts all of its misses in order without changing normal setup', () => {
+    const { source } = runPracticeReviewHarness();
+    const count = { normal: 0, resumed: 0 };
+    const app = { size: 1, filters: { src: 'generated' }, pool: [], order: [] };
+    const context = vm.createContext({
+        App: app, ASSIGNMENT_ID: '', AssignmentSessionActive: false, ActiveAssignmentLaunch: null,
+        getActiveSet: () => ({ name: 'Normal set', savedSetId: 'original' }), isWrongBankPracticeEnabled: () => false,
+        getSelectedBowlTopic: () => ({ name: 'Normal bowl topic' }), buildPool: () => { count.normal++; app.pool = [{ id: 9 }]; },
+        renderPracticeBowlTopic() {}, clearCoachCard() {}, unlockPracticeAfterGrade() {}, syncStudyLaterButton() {},
+        $: () => null, sampleIndices: () => [0], saveAssignmentProgress() {},
+        updateHeader() {}, navSet() {}, SHOW() {}, playFeedbackCue() {}, schedulePracticeViewportFit() {},
+        nextQuestion() { count.resumed++; }, performance: { now: () => 0 }
+    });
+    vm.runInContext(source.slice(source.indexOf('function startSession('), source.indexOf('async function nextQuestion(')), context);
+    context.startSession({ reviewItems: [{ id: 2 }, { id: 1 }] });
+    assert.deepEqual(Array.from(app.order), [0, 1]);
+    assert.deepEqual(Array.from(app.pool, row => row.id), [2, 1]);
+    assert.equal(app.sessionBowlTopic, null);
+    assert.equal(app.sessionReviewRetry, true);
+    assert.equal(app.size, 1);
+    assert.equal(app.filters.src, 'generated');
+    assert.equal(count.normal, 0);
+    context.startSession();
+    assert.deepEqual(Array.from(app.pool, row => row.id), [9]);
+    assert.equal(count.normal, 1);
+    assert.equal(app.sessionReviewRetry, false);
+    assert.equal(count.resumed, 2);
+});

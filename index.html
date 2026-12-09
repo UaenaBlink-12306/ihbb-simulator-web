@@ -428,8 +428,9 @@
               <svg id="chart-acc-cat" class="chart" viewBox="0 0 640 180" aria-label="Accuracy by region"></svg>
             </div>
           </div>
+          <p id="review-retry-status" class="muted" role="status">Complete a practice session to retry its misses here.</p>
           <div class="inline-actions">
-            <button id="btn-review-misses" class="btn pri">Review Misses</button>
+            <button id="btn-review-misses" class="btn pri" aria-describedby="review-retry-status" disabled>Retry this session’s misses</button>
             <button id="btn-export-wrong" class="btn ghost">Export wrong.txt</button>
             <button id="btn-clear-wrong" class="btn ghost">Clear mistake notebook</button>
           </div>
