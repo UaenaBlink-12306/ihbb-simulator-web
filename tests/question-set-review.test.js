@@ -111,7 +111,8 @@ function runPracticeReviewHarness({ library = [], notebook = {}, assignment = ''
         normalizeRemediationItem: item => item.id && item.question && item.answer ? { ...item, aliases: item.aliases || [] } : null,
         $: id => elements[id], startSession: options => launches.push(options)
     });
-    vm.runInContext(source.slice(source.indexOf('function getSessionReviewRetry('), source.indexOf('function renderHistory(')), context);
+    vm.runInContext(source.slice(source.indexOf('function resolveSavedSessionQuestions('), source.indexOf('function renderHistory(')), context);
+    vm.runInContext(source.slice(source.indexOf('function getHistoryReplay('), source.indexOf('function wrongRecords(')), context);
     return { context, elements, launches, map, source };
 }
 
@@ -185,6 +186,12 @@ test('latest-session retry starts all of its misses in order without changing no
     assert.deepEqual(Array.from(app.pool, row => row.id), [2, 1]);
     assert.equal(app.sessionBowlTopic, null);
     assert.equal(app.sessionReviewRetry, true);
+    context.startSession({ historyReplay: { items: [{ id: 8 }, { id: 8 }, { id: 4 }], setId: 'old', setTitle: 'Old set' } });
+    assert.deepEqual(Array.from(app.order), [0, 1, 2]);
+    assert.deepEqual(Array.from(app.pool, row => row.id), [8, 8, 4]);
+    assert.equal(app.sessionSetId, 'old');
+    assert.equal(app.sessionSetTitle, 'Old set');
+    assert.equal(app.sessionBowlTopic, null);
     assert.equal(app.size, 1);
     assert.equal(app.filters.src, 'generated');
     assert.equal(count.normal, 0);
@@ -192,5 +199,62 @@ test('latest-session retry starts all of its misses in order without changing no
     assert.deepEqual(Array.from(app.pool, row => row.id), [9]);
     assert.equal(count.normal, 1);
     assert.equal(app.sessionReviewRetry, false);
-    assert.equal(count.resumed, 2);
+    assert.equal(count.resumed, 3);
+});
+
+test('History Repeat preserves the saved order, repeated positions, archived answers and original attribution', () => {
+    const { context, launches } = runPracticeReviewHarness({
+        library: [
+            { id: 'a', question: 'Edited A?', answer: 'Different A' },
+            { id: 'c', question: 'Third stored question?', answer: 'Original C', aliases: ['Known alternative'] }
+        ]
+    });
+    const recorded = (question_text, expected_answer) => ({ question_text, expected_answer, source: 'Original packet', set_id: 'original', set_title: 'Original Set' });
+    const record = {
+        total: 4, items: ['a', 'b', 'c', 'a'],
+        meta: [recorded('Original A?', 'Original A'), recorded('Archived B?', 'Original B'),
+            recorded('Third stored question?', 'Original C'), recorded('Original A?', 'Original A')]
+    };
+    context.repeatSession(record, 'test-practice');
+    const replay = launches[0].historyReplay;
+    assert.equal(replay.expected, 4);
+    assert.equal(replay.setId, 'original');
+    assert.equal(replay.setTitle, 'Original Set');
+    assert.deepEqual(Array.from(replay.items, row => [row.id, row.answer, !!row.reviewSnapshot]), [
+        ['a', 'Original A', true], ['b', 'Original B', true], ['c', 'Original C', false], ['a', 'Original A', true]
+    ]);
+    assert.deepEqual(Array.from(replay.items[2].aliases), ['Known alternative']);
+    assert.equal(replay.items[2].meta.source, 'Original packet');
+    assert.equal(context.getHistoryReplay({ items: ['c'], meta: [] }).setId, '');
+    assert.equal(context.getHistoryReplay({ items: ['a', 'b'], meta: [{set_id:'1',set_title:'Wrong'}, {set_id:'2',set_title:'Wrong'}] }).setTitle, '');
+});
+
+test('History Repeat asks before a partial replay and does not launch a different account or assignment', () => {
+    const { context, elements, launches } = runPracticeReviewHarness({
+        library: [{ id: 'a', question: 'First?', answer: 'First' }]
+    });
+    const notices = [];
+    context.toast = value => notices.push(value);
+    const dialog = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+    elements['history-replay-dialog'] = dialog;
+    for (const id of ['history-replay-message', 'history-replay-cancel', 'history-replay-continue']) elements[id] = {};
+    const record = { items: ['a', 'missing'], total: 3 };
+    context.repeatSession(record, 'test-practice');
+    assert.equal(dialog.open, true);
+    assert.match(elements['history-replay-message'].textContent, /Only 1 of 3/);
+    assert.equal(launches.length, 0);
+    elements['history-replay-cancel'].onclick();
+    assert.equal(dialog.open, false);
+    assert.equal(launches.length, 0);
+    context.repeatSession(record, 'test-practice');
+    elements['history-replay-continue'].onclick();
+    assert.equal(launches.length, 1);
+    assert.equal(dialog.open, false);
+    context.repeatSession(record, 'different-account');
+    assert.equal(dialog.open, false);
+    context.repeatSession({ items: ['missing'] }, 'test-practice');
+    assert.match(notices.at(-1), /None of the questions/);
+    context.repeatSession({ items: ['a'], meta: [{ activity_type: 'homework' }] }, 'test-practice');
+    assert.match(notices.at(-1), /student dashboard/);
+    assert.equal(launches.length, 1);
 });

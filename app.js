@@ -5459,9 +5459,10 @@ function srsMark(itemId, isRight) {
 function srsDueList() { const s = getSRS(); const now = Date.now(); return Object.entries(s).filter(([_, rec]) => (rec.dueAt || 0) <= now).map(([id]) => id); }
 
 /********************* Session Flow *********************/
-function startSession({ reviewItems = null } = {}) {
-  const retryingReview = Array.isArray(reviewItems) && reviewItems.length > 0;
-  if (retryingReview && (ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive)) return;
+function startSession({ reviewItems = null, historyReplay = null } = {}) {
+  const orderedItems = historyReplay?.items || reviewItems;
+  const fromReview = Array.isArray(orderedItems) && orderedItems.length > 0;
+  if (fromReview && (ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive)) return;
   if (ActiveAssignmentLaunch) {
     const saved = AssignmentProgress.read(StorageScopeUserId, ASSIGNMENT_ID, ActiveAssignmentLaunch.retryMode);
     if (AssignmentProgress.matches(saved, ActiveAssignmentLaunch.items)) { resumeAssignment(saved); return; }
@@ -5471,17 +5472,18 @@ function startSession({ reviewItems = null } = {}) {
   const set = getActiveSet();
   const practicingWrongBank = isWrongBankPracticeEnabled();
   const hasSessionOverride = Array.isArray(App.sessionOverrideItems) && App.sessionOverrideItems.length > 0;
-  if (!set && !practicingWrongBank && !hasSessionOverride && !retryingReview) { toast('No active set'); return; }
-  if (practicingWrongBank && !hasSessionOverride && !retryingReview && !wrongRecords().length) {
+  if (!set && !practicingWrongBank && !hasSessionOverride && !fromReview) { toast('No active set'); return; }
+  if (practicingWrongBank && !hasSessionOverride && !fromReview && !wrongRecords().length) {
     alert('Your mistake notebook is empty.');
     toast('Mistake Notebook empty');
     return;
   }
   App.correct = 0; App.sessionBuzzTimes = []; App.resultsCorrect = []; App.submittedAnswers = []; App.i = 0; App.phase = 'idle'; App.curItem = null;
   App.sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  App.sessionSetId = !retryingReview && !AssignmentSessionActive && !practicingWrongBank ? String(set?.savedSetId || '') : '';
-  App.sessionSetTitle = retryingReview ? 'Session misses' : String(set?.name || '');
-  App.sessionReviewRetry = retryingReview;
+  App.sessionSetId = fromReview ? (historyReplay?.setId || '')
+    : !AssignmentSessionActive && !practicingWrongBank ? String(set?.savedSetId || '') : '';
+  App.sessionSetTitle = fromReview ? (historyReplay ? (historyReplay.setTitle || 'History replay') : 'Session misses') : String(set?.name || '');
+  App.sessionReviewRetry = fromReview;
   App.submitBusy = false;
   clearCoachCard();
   const ans = $('answer'); if (ans) ans.textContent = '';
@@ -5493,8 +5495,8 @@ function startSession({ reviewItems = null } = {}) {
   syncStudyLaterButton();
   if (App._cdIv) { clearInterval(App._cdIv); App._cdIv = null; }
 
-  if (retryingReview) {
-    App.pool = reviewItems.slice();
+  if (fromReview) {
+    App.pool = orderedItems.slice();
     App.order = App.pool.map((_, index) => index);
   } else if (practicingWrongBank && !hasSessionOverride) {
     // The notebook set already carries every tracked mistake (with due-first ordering),
@@ -5513,7 +5515,7 @@ function startSession({ reviewItems = null } = {}) {
     buildPool(); if (!App.pool.length) { toast('No items in pool with current filters'); return; }
     App.order = sampleIndices(App.pool.length, App.size);
   }
-  App.sessionBowlTopic = retryingReview ? null : hasSessionOverride ? (App.sessionOverrideBowlTopic || null) : getSelectedBowlTopic();
+  App.sessionBowlTopic = fromReview ? null : hasSessionOverride ? (App.sessionOverrideBowlTopic || null) : getSelectedBowlTopic();
   App.sessionOverrideBowlTopic = null;
   if (App.sessionBowlTopic) App.order = App.pool.map((_, index) => index);
   renderPracticeBowlTopic();
@@ -6052,27 +6054,14 @@ function renderMobileRecordList(containerId, cards, emptyTitle, emptyCopy) {
   container.innerHTML = cards.join('');
 }
 
-function getSessionReviewRetry(record) {
+function resolveSavedSessionQuestions(record, positions) {
   const items = [];
   let unavailable = 0;
-  if (ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive ||
-      (Array.isArray(record?.meta) && record.meta.some(row => row?.activity_type === 'homework' || row?.assignment_id))) {
-    return { items, message: 'Retry assigned questions from the student dashboard.' };
-  }
   const ids = Array.isArray(record?.items) ? record.items : [];
-  const results = Array.isArray(record?.results) ? record.results : [];
-  const missedPositions = ids.flatMap((_, index) => results[index] === false ? [index] : []);
-  if (!missedPositions.length) {
-    const message = !record ? 'Complete a practice session to retry its misses here.'
-      : ids.length && ids.length === Number(record.total) && ids.every((_, index) => results[index] === true)
-        ? 'No misses in this session.'
-        : 'No individually graded misses are available for this session.';
-    return { items, message };
-  }
-
+  if (!positions.length) return { items, unavailable };
   const libraryById = libraryItemsById();
   const notebook = getSRS() || {};
-  for (const index of missedPositions) {
+  for (const index of positions) {
     const id = String(ids[index] || '').trim();
     if (!id) { unavailable++; continue; }
     const snapshot = record.meta?.[index] || {};
@@ -6089,9 +6078,35 @@ function getSessionReviewRetry(record) {
     const item = unchanged
       ? { ...unchanged, aliases: [...(unchanged.aliases || [])], meta: { ...unchanged.meta } }
       : normalizeRemediationItem({ id, question, answer, meta: snapshot });
-    if (item) items.push(unchanged ? item : { ...item, reviewSnapshot: true });
-    else unavailable++;
+    if (!item) { unavailable++; continue; }
+    for (const key of ['category', 'era', 'source']) {
+      const original = String(snapshot[key] || '').trim();
+      if (original) item.meta[key] = original;
+    }
+    items.push(unchanged ? item : { ...item, reviewSnapshot: true });
   }
+  return { items, unavailable };
+}
+
+function isAssignmentReview(record) {
+  return !!(ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive ||
+    (Array.isArray(record?.meta) && record.meta.some(row => row?.activity_type === 'homework' || row?.assignment_id)));
+}
+
+function getSessionReviewRetry(record) {
+  if (isAssignmentReview(record)) return { items: [], message: 'Retry assigned questions from the student dashboard.' };
+  const ids = Array.isArray(record?.items) ? record.items : [];
+  const results = Array.isArray(record?.results) ? record.results : [];
+  const missedPositions = ids.flatMap((_, index) => results[index] === false ? [index] : []);
+  if (!missedPositions.length) {
+    const message = !record ? 'Complete a practice session to retry its misses here.'
+      : ids.length && ids.length === Number(record.total) && ids.every((_, index) => results[index] === true)
+        ? 'No misses in this session.'
+        : 'No individually graded misses are available for this session.';
+    return { items: [], message };
+  }
+
+  const { items, unavailable } = resolveSavedSessionQuestions(record, missedPositions);
   const message = unavailable
     ? `${items.length} of ${missedPositions.length} missed questions available. Some saved questions could not be recovered.`
     : `Retry only the ${items.length === 1 ? 'question' : items.length + ' questions'} you missed in this session.`;
@@ -6132,9 +6147,11 @@ function renderHistory() {
     $('r-last-dur').textContent = '—';
   }
   const mobileCards = [];
-  for (const s of arr) {
+  const scope = KEY_SESS;
+  for (const [position, s] of arr.entries()) {
+    if (!s) continue;
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${fmtDate(s.ts)}</td><td>${s.total}</td><td>${s.correct}</td><td>${s.acc}%</td><td>${prettyDur(s.dur)}</td><td><button class='btn ghost' data-replay='${s.ts}'>Repeat</button></td>`;
+    tr.innerHTML = `<td>${fmtDate(s.ts)}</td><td>${s.total}</td><td>${s.correct}</td><td>${s.acc}%</td><td>${prettyDur(s.dur)}</td><td><button class='btn ghost' data-replay='${position}'>Repeat</button></td>`;
     tb.appendChild(tr);
     mobileCards.push(mobileRecordCard({
       eyebrow: fmtDate(s.ts),
@@ -6146,32 +6163,52 @@ function renderHistory() {
       details: [
         `Finished on ${escHtml(fmtDate(s.ts))}.`
       ],
-      actionHtml: `<button class="btn ghost" data-replay="${escHtml(String(s.ts))}">Repeat</button>`
+      actionHtml: `<button class="btn ghost" data-replay="${position}">Repeat</button>`
     }));
   }
   const bindRepeatButtons = (root) => {
-    root?.querySelectorAll('button[data-replay]').forEach(b => b.onclick = () => repeatSession(b.dataset.replay));
+    root?.querySelectorAll('button[data-replay]').forEach(button => {
+      button.onclick = () => repeatSession(arr[Number(button.dataset.replay)], scope);
+    });
   };
   bindRepeatButtons(tb);
   renderMobileRecordList('history-mobile-list', mobileCards, 'No history yet', 'Complete a drill to store a replayable session here.');
   bindRepeatButtons($('history-mobile-list'));
 }
 
-function repeatSession(ts) {
-  const arr = JSON.parse(localStorage.getItem(KEY_SESS) || '[]');
-  const s = arr.find(x => String(x.ts) === String(ts));
-  if (!s) { toast('Session not found'); return; }
-  // Resolve history items across every loaded set (and the notebook) so repeat works
-  // even when the Mistake Notebook set is currently selected.
-  const map = libraryItemsById();
-  if (isMistakeNotebookSetId(Library.activeSetId)) {
-    for (const item of buildMistakeNotebookItems()) if (!map.has(item.id)) map.set(item.id, item);
-  }
-  const sessionItems = s.items.map(id => map.get(id)).filter(Boolean);
-  if (!sessionItems.length) { toast('Saved questions are unavailable in this set'); return; }
-  App.sessionOverrideItems = sessionItems;
-  App.size = sessionItems.length;
-  startSession();
+function getHistoryReplay(record) {
+  const ids = Array.isArray(record?.items) ? record.items : [];
+  const { items } = resolveSavedSessionQuestions(record, Array.from(ids.keys()));
+  const expected = Math.max(ids.length, Number.isSafeInteger(record?.total) ? record.total : 0);
+  const meta = Array.isArray(record?.meta) ? record.meta.slice(0, ids.length) : [];
+  const common = key => {
+    const values = new Set(meta.map(row => String(row?.[key] || '').trim()).filter(Boolean));
+    return values.size === 1 ? [...values][0] : '';
+  };
+  const setIds = new Set(meta.map(row => String(row?.set_id || '').trim()).filter(Boolean));
+  return {
+    items, expected,
+    setId: common('set_id'),
+    setTitle: setIds.size <= 1 ? common('set_title') : ''
+  };
+}
+
+function repeatSession(record, scope) {
+  if (scope !== KEY_SESS || !record) return;
+  if (isAssignmentReview(record)) { toast('Repeat assigned questions from the student dashboard.'); return; }
+  const replay = getHistoryReplay(record);
+  if (!replay.items.length) { toast('None of the questions from this session could be recovered.'); return; }
+  if (replay.items.length === replay.expected) { startSession({ historyReplay: replay }); return; }
+
+  const dialog = $('history-replay-dialog');
+  $('history-replay-message').textContent =
+    `Only ${replay.items.length} of ${replay.expected} questions could be recovered from this session. The available questions will stay in their original order.`;
+  $('history-replay-cancel').onclick = () => dialog.close();
+  $('history-replay-continue').onclick = () => {
+    dialog.close();
+    if (scope === KEY_SESS && !isAssignmentReview(record)) startSession({ historyReplay: replay });
+  };
+  if (!dialog.open) dialog.showModal();
 }
 
 function wrongRecords() {

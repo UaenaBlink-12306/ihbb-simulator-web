@@ -460,6 +460,15 @@
             </table>
           </div>
           <div id="history-mobile-list" class="mobile-record-list" aria-live="polite"></div>
+          <dialog id="history-replay-dialog" class="card" aria-labelledby="history-replay-title"
+            aria-describedby="history-replay-message" style="max-width: 440px; width: calc(100% - 40px); padding: 24px;">
+            <h3 id="history-replay-title">Repeat available questions?</h3>
+            <p id="history-replay-message" class="muted"></p>
+            <div class="inline-actions">
+              <button id="history-replay-cancel" class="btn ghost" autofocus>Cancel</button>
+              <button id="history-replay-continue" class="btn pri">Repeat available</button>
+            </div>
+          </dialog>
           <div class="inline-actions" style="margin-top: 16px;">
             <button id="btn-clear-history" class="btn ghost">Clear history</button>
           </div>
