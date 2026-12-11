@@ -325,8 +325,13 @@
         if (useAI) {
             try {
                 let out = null;
+                let proxyUnavailable = false;
                 try { out = await gradeViaProxy(payload); }           // 1) server proxy w/ env var
-                catch { out = await gradeViaDeepSeekDirect(payload); } // 2) direct call w/ configured key
+                catch { proxyUnavailable = true; }
+                if (proxyUnavailable) {
+                    try { out = await gradeViaDeepSeekDirect(payload); } // 2) direct call w/ browser key
+                    catch { out = null; }                               // 3) no AI available — keep local verdict
+                }
                 if (out && typeof out.correct === 'boolean') {
                     correct = !!out.correct;
                     reason = String(out.reason || '');
@@ -335,8 +340,6 @@
                     }
                 }
             } catch (e) {
-                reason = getDeepSeekKey() || true ? '' : '';
-                if (String(e.message) !== 'no key') reason = '';
                 // fall back silently to local verdict
             }
         }
@@ -415,6 +418,28 @@
             fetch('sample-questions.json').then(r => r.text()).then(t => handleLoadedText(t, 'Sample Uploaded Set'))
                 .catch(() => showParseResult(false, 'Could not load sample-questions.json'));
         };
+        const bankBtn = $('btn-load-bank');
+        if (bankBtn) {
+            bankBtn.onclick = () => {
+                bankBtn.disabled = true;
+                const label = bankBtn.textContent;
+                bankBtn.textContent = 'Loading full bank (33,408 questions)…';
+                const parse = (t) => handleLoadedText(t, 'IHBB Official Bank');
+                // Preferred: gzip bundle decompressed in the browser (much smaller download).
+                const viaGzip = fetch('ihbb-bank.json.gz')
+                    .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.body.pipeThrough(new DecompressionStream('gzip')); })
+                    .then(stream => new Response(stream).text())
+                    .then(parse);
+                // Fallback: plain JSON if the gzip bundle is unavailable.
+                const viaPlain = () => fetch('ihbb-bank.json')
+                    .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
+                    .then(parse);
+                const attempt = (typeof DecompressionStream === 'function') ? viaGzip.catch(viaPlain) : viaPlain();
+                attempt
+                    .catch(e => showParseResult(false, `Could not load the question bank (${e.message}). You can still upload your own JSON file.`))
+                    .finally(() => { bankBtn.disabled = false; bankBtn.textContent = label; });
+            };
+        }
         $('btn-new-set').onclick = () => { $('parse-result').hidden = true; switchView('view-upload'); };
 
         $('len-chips').addEventListener('click', (e) => {

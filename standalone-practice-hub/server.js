@@ -18,13 +18,15 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT = __dirname;
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon'
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.gz': 'application/gzip'
 };
 
 function parseJsonFromContent(content) {
@@ -69,7 +71,11 @@ async function handleGrade(body) {
 
   const fallbackCorrect = lenientMatch(userAnswer, expected, aliases);
   if (!process.env.DEEPSEEK_API_KEY) {
-    return { correct: fallbackCorrect, reason: 'DEEPSEEK_API_KEY not set, used lenient match.' };
+    // No server key: report "unavailable" so the browser can fall back to its own
+    // key (Settings dialog) or to its richer local lenient matching.
+    const err = new Error('DEEPSEEK_API_KEY not set on server');
+    err.statusCode = 503;
+    throw err;
   }
   if (fallbackCorrect && !strict) {
     // local match already confident — skip the API call
@@ -121,8 +127,9 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(out));
     } catch (e) {
-      res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ correct: false, reason: `Server error: ${e.message}` }));
+      const code = e.statusCode || 500;
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ correct: false, reason: `Server error: ${e.message}`, unavailable: code === 503 }));
     }
     return;
   }
@@ -141,12 +148,27 @@ const server = http.createServer(async (req, res) => {
   if (!full.startsWith(ROOT)) { res.writeHead(403); res.end('Forbidden'); return; }
   fs.readFile(full, (err, buf) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(full).toLowerCase()] || 'application/octet-stream' });
+    const type = MIME[path.extname(full).toLowerCase()] || 'application/octet-stream';
+    const compressible = /\.(json|js|css|html|svg)$/i.test(full);
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const headers = { 'Content-Type': type, 'Vary': 'Accept-Encoding' };
+    if (compressible && /\bgzip\b/.test(acceptEncoding)) {
+      zlib.gzip(buf, (zErr, gz) => {
+        if (zErr) { res.writeHead(200, headers); res.end(buf); return; }
+        headers['Content-Encoding'] = 'gzip';
+        headers['Content-Length'] = gz.length;
+        res.writeHead(200, headers);
+        res.end(gz);
+      });
+      return;
+    }
+    headers['Content-Length'] = buf.length;
+    res.writeHead(200, headers);
     res.end(buf);
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`Practice Hub running at http://localhost:${PORT}`);
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Practice Hub running at http://0.0.0.0:${PORT}`);
   console.log(`DeepSeek grading: ${process.env.DEEPSEEK_API_KEY ? `ON (model: ${process.env.DEEPSEEK_MODEL || 'deepseek-chat'})` : 'OFF — set DEEPSEEK_API_KEY to enable AI grading'}`);
 });
