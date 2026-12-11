@@ -1,0 +1,13 @@
+{
+  "name": "ihbb-practice-hub-index1",
+  "version": "1.0.0",
+  "private": true,
+  "description": "IHBB Practice Hub standalone page with the full 33,408-question bank auto-loaded.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
