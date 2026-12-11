@@ -66,3 +66,23 @@ test('the built-in bank still loads automatically and large libraries are pagina
   assert.match(index, /id="lib-page-prev"/);
   assert.match(index, /id="lib-page-next"/);
 });
+
+test('dashboard Library shortcuts choose browsing without overriding explicit session routes', () => {
+  const destinations = ['student.html', 'teacher.html'].map(file => {
+    const html = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    const match = html.match(/<a href="([^"]+)"[^>]*>Question Library<\/a>/);
+    assert.ok(match, `${file} has a native Library link`);
+    return match[1].replaceAll('&amp;', '&');
+  });
+  assert.deepEqual(destinations, Array(2).fill('index.html?drill=1&view=library'));
+  const app = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const routeSetup = app.slice(app.indexOf('const URL_PARAMS ='), app.indexOf('const browsedSetStartButtons ='));
+  const chooseLibrary = query => require('node:vm').runInNewContext(
+    routeSetup + '\nOPEN_LIBRARY_ON_LOAD;', { URLSearchParams, window: { location: { search: query } } }
+  );
+  assert.equal(chooseLibrary(new URL(destinations[0], 'https://example.test').search), true);
+  for (const query of [
+    '?drill=1', '?drill=1&view=review', '?drill=1&view=library&assignment=fixture',
+    '?drill=1&view=library&setId=fixture', '?drill=1&view=library&remediation=1'
+  ]) assert.equal(chooseLibrary(query), false, query);
+});

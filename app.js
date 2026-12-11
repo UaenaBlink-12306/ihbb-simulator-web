@@ -3809,6 +3809,9 @@ function coachFocusFromAttemptId(attemptId) {
 const URL_PARAMS = new URLSearchParams(window.location.search);
 const ASSIGNMENT_ID = URL_PARAMS.get('assignment');
 const BROWSED_SET_ID = ASSIGNMENT_ID ? '' : String(URL_PARAMS.get('setId') || '').trim();
+// Explicit browsing should not consume or be displaced by a saved Coach launch.
+const OPEN_LIBRARY_ON_LOAD = URL_PARAMS.get('view') === 'library'
+  && !ASSIGNMENT_ID && !BROWSED_SET_ID && URL_PARAMS.get('remediation') !== '1';
 const browsedSetStartButtons = ['startSession', 'startSessionMobile', 'startSessionDock', 'startLast', 'startLastMobile', 'startLastDock']
   .map(id => $(id)).filter(Boolean);
 if (BROWSED_SET_ID) browsedSetStartButtons.forEach(button => { button.disabled = true; });
@@ -3890,7 +3893,7 @@ function offerSavedAssignmentFromSetup() {
   const button = document.createElement('button'); button.className = 'btn pri';
   button.textContent = 'Continue assignment: ' + saved.title; button.onclick = open;
   $('view-setup')?.prepend(button);
-  showAssignmentResumePrompt(saved, open);
+  if (!OPEN_LIBRARY_ON_LOAD) showAssignmentResumePrompt(saved, open);
 }
 window.addEventListener('pagehide', saveAssignmentProgress);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveAssignmentProgress(); });
@@ -4411,7 +4414,7 @@ function updateSetMeta() {
   renderCategoryChips(cats);
   renderEraChips(eras);
   updateSetupOverview();
-  if (!BROWSED_SET_ID && !(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) applyPendingCoachGuidedDrill();
+  if (!OPEN_LIBRARY_ON_LOAD && !BROWSED_SET_ID && !(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) applyPendingCoachGuidedDrill();
 }
 
 function normalizeSavedQuestionSet(row) {
@@ -6412,7 +6415,12 @@ $('nav-review')?.addEventListener('click', async (e) => {
   flushCoachPending();
   await refreshCoachNotebook(true);
 });
-$('nav-library')?.addEventListener('click', (e) => { e.preventDefault(); playFeedbackCue('nav'); navSet('nav-library'); SHOW('view-library'); renderLibraryTable(); });
+function openQuestionLibrary() {
+  navSet('nav-library');
+  SHOW('view-library');
+  renderLibraryTable();
+}
+$('nav-library')?.addEventListener('click', (e) => { e.preventDefault(); playFeedbackCue('nav'); openQuestionLibrary(); });
 window.addEventListener('resize', () => { schedulePracticeViewportFit(); });
 
 // Setup events
@@ -7138,6 +7146,7 @@ async function tryFetchDefault() {
   renderPresets(); renderLibrarySelectors(); updateFilterRow(); renderSourceChips();
   try { const p = document.querySelector('#lib-cats')?.parentElement; if (p) p.innerHTML = p.innerHTML.replace('Categories:', 'Regions:'); } catch { }
   renderHistory(); renderWrongBank();
+  if (OPEN_LIBRARY_ON_LOAD) openQuestionLibrary();
   await initWrongBankSync();
   backfillLocalSessionsToCloud();
   flushCoachPending();
@@ -7161,8 +7170,8 @@ async function tryFetchDefault() {
   updateSetupOverview();
   renderCoachChatChrome();
   if (BROWSED_SET_ID) await launchBrowsedQuestionSet();
-  else if (!(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) await applyPendingCoachChatAction();
-  setTimeout(() => { maybeAutoOpenCoachChat('init'); }, 500);
+  else if (!OPEN_LIBRARY_ON_LOAD && !(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) await applyPendingCoachChatAction();
+  if (!OPEN_LIBRARY_ON_LOAD) setTimeout(() => { maybeAutoOpenCoachChat('init'); }, 500);
 })();
 
 /*** Auto-grade overrides and typing phase ***/
