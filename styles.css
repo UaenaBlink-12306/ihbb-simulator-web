@@ -14166,3 +14166,34 @@ html[data-theme="light"] :is(.admin-inline-code, .admin-table-details pre) {
   outline: 2px solid var(--accent);
   outline-offset: 4px;
 }
+
+/* Question Library's clue-first reader. */
+.library-reference-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+#lib-alias-column[hidden], #lib-source-column[hidden], #lib-reader-answer[hidden] { display: none !important; }
+.library-reader-link { white-space: normal; overflow-wrap: anywhere; line-height: 1.55; }
+#lib-reader {
+  box-sizing: border-box;
+  width: min(700px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  padding: clamp(16px, 4vw, 28px);
+  color: var(--ink);
+  background: var(--surface);
+  overflow: auto;
+}
+#lib-reader::backdrop { background: rgba(8, 12, 24, .72); }
+#lib-reader-clue { overflow-wrap: anywhere; }
+#lib-reader-answer {
+  margin-top: 16px;
+  padding: 4px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.lib-reader-actions { margin-top: 20px; flex-wrap: wrap; }

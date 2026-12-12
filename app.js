@@ -6756,6 +6756,100 @@ function practiceLibraryMatches() {
   startSession();
 }
 $('lib-practice-filtered')?.addEventListener('click', practiceLibraryMatches);
+$('lib-answer-reference')?.addEventListener('change', renderLibraryTable);
+
+let LibraryReader = null;
+
+function renderLibraryReader() {
+  const { entries, position } = LibraryReader;
+  const { it } = entries[position];
+  $('lib-reader-position').textContent = `Question ${position + 1} of ${entries.length}`;
+  $('lib-reader-clue').textContent = it.question || 'No question text available.';
+  const answer = $('lib-reader-answer');
+  answer.replaceChildren();
+  answer.hidden = true;
+  $('lib-reader-reveal').setAttribute('aria-expanded', 'false');
+  $('lib-reader-reveal').textContent = 'Reveal answer';
+  $('lib-reader-prev').disabled = position === 0;
+  $('lib-reader-next').disabled = position === entries.length - 1;
+  syncLibraryReaderSave();
+}
+
+function syncLibraryReaderSave() {
+  const button = $('lib-reader-save');
+  const saved = isQuestionInStudyLaterSet(LibraryReader.entries[LibraryReader.position].it);
+  button.setAttribute('aria-pressed', String(saved));
+  button.textContent = saved ? 'Remove from Study Later' : 'Study Later';
+}
+
+function openLibraryReader(trigger) {
+  const dialog = $('lib-reader');
+  if (!dialog || dialog.open) return;
+  const entries = libraryMatchingEntries();
+  const position = entries.findIndex(({ idx }) => idx === Number(trigger.dataset.readerIndex));
+  if (position < 0) return;
+  const set = getActiveSet();
+  LibraryReader = { entries, position, trigger, setId: set?.id, groups: set?.bowlThirdQuarterGroups || [] };
+  renderLibraryReader();
+  dialog.showModal();
+}
+
+function moveLibraryReader(step) {
+  if (!LibraryReader) return;
+  const next = LibraryReader.position + step;
+  if (next < 0 || next >= LibraryReader.entries.length) return;
+  LibraryReader.position = next;
+  renderLibraryReader();
+  if (document.activeElement?.disabled) $('lib-reader-title').focus();
+}
+
+$('lib-reader-prev')?.addEventListener('click', () => moveLibraryReader(-1));
+$('lib-reader-next')?.addEventListener('click', () => moveLibraryReader(1));
+$('lib-reader-reveal')?.addEventListener('click', () => {
+  if (!LibraryReader) return;
+  const { it } = LibraryReader.entries[LibraryReader.position];
+  const panel = $('lib-reader-answer');
+  const show = panel.hidden;
+  panel.replaceChildren();
+  if (show) {
+    const aliases = (it.aliases || []).filter(Boolean).join(', ');
+    const packets = [...new Set(LibraryReader.groups
+      .filter(group => group.packet && group.questionIds.includes(it.id))
+      .map(group => IHBBBowlTopics.packetLabel(group.packet)))].join('; ');
+    for (const [label, value] of [['Answer', it.answer || 'Unavailable'], ['Aliases', aliases], ['Source', it.meta?.source], ['Packet', packets]]) {
+      if (!value) continue;
+      const line = document.createElement('p');
+      const title = document.createElement('strong');
+      title.textContent = label + ': ';
+      line.append(title, String(value));
+      panel.append(line);
+    }
+  }
+  panel.hidden = !show;
+  $('lib-reader-reveal').setAttribute('aria-expanded', String(show));
+  $('lib-reader-reveal').textContent = show ? 'Hide answer' : 'Reveal answer';
+});
+$('lib-reader-save')?.addEventListener('click', () => {
+  if (!LibraryReader) return;
+  const { it } = LibraryReader.entries[LibraryReader.position];
+  if (isQuestionInStudyLaterSet(it)) removeQuestionFromStudyLaterSet(it.id);
+  else saveQuestionToStudyLaterSet(it);
+  syncLibraryReaderSave();
+});
+$('lib-reader-close')?.addEventListener('click', () => $('lib-reader').close());
+$('lib-reader')?.addEventListener('close', () => {
+  const state = LibraryReader;
+  LibraryReader = null;
+  $('lib-reader-answer').replaceChildren();
+  $('lib-reader-answer').hidden = true;
+  if (!state) return;
+  const { trigger, setId } = state;
+  const restore = trigger.isConnected && trigger.getClientRects().length ? trigger
+    : setId === getActiveSet()?.id && [...document.querySelectorAll('[data-reader-item]')].find(
+      button => button.dataset.readerItem === trigger.dataset.readerItem && button.getClientRects().length
+    );
+  (restore || $('lib-answer-reference'))?.focus();
+});
 
 function closeLibraryQuestionModal() {
   const modal = $('library-question-modal');
@@ -6801,6 +6895,11 @@ function openLibraryQuestionModal(item, index, group = null, number = null) {
 }
 
 document.addEventListener('click', (e) => {
+  const readerButton = e.target.closest?.('[data-reader-index]');
+  if (readerButton) {
+    openLibraryReader(readerButton);
+    return;
+  }
   const openButton = e.target.closest?.('.library-answer-button');
   if (openButton) {
     const set = getActiveSet();
@@ -6868,15 +6967,31 @@ function renderLibraryTable() {
   const pagination = $('lib-pagination');
   if (pagination) pagination.hidden = !hasMatches;
   const isStudyLaterSet = String(set?.id || '') === STUDY_LATER_SET_ID;
+  const reference = !!$('lib-answer-reference')?.checked;
+  $('lib-question-column').textContent = reference ? 'Answer' : 'Clue';
+  $('lib-alias-column').hidden = !reference;
+  $('lib-source-column').hidden = !reference;
   const mobileCards = [];
   const pageCount = Math.max(1, Math.ceil(matchingEntries.length / LIBRARY_PAGE_SIZE));
   LibraryPage = Math.max(1, Math.min(LibraryPage, pageCount));
   const pageStart = (LibraryPage - 1) * LIBRARY_PAGE_SIZE;
   const pageEntries = matchingEntries.slice(pageStart, pageStart + LIBRARY_PAGE_SIZE);
-  pageEntries.forEach(({ it, idx, group, number }) => {
+  pageEntries.forEach(({ it, idx, group, number }, offset) => {
     const tr = document.createElement('tr');
     const savedForLater = isQuestionInStudyLaterSet(it);
     const studyLaterAction = `<button class="btn ghost library-study-later-toggle${savedForLater ? ' is-saved' : ''}" type="button" data-library-index="${idx}" data-study-later-toggle="${escHtml(it.id)}" aria-pressed="${savedForLater}">${savedForLater ? (isStudyLaterSet ? 'Remove' : 'Remove from Study Later') : 'Study Later'}</button>`;
+    if (!reference) {
+      const attrs = `data-reader-index="${idx}" data-reader-item="${escHtml(it.id)}"`;
+      const position = pageStart + offset + 1;
+      const clue = it.question || 'No question text available.';
+      tr.innerHTML = `<td class="stat">${position}</td><td><button type="button" class="library-answer-button library-reader-link" ${attrs}>${escHtml(clue)}</button></td><td>${escHtml(it.meta?.category || '')}</td><td>${escHtml(getEraName(it.meta?.era || ''))}</td><td>${studyLaterAction}</td>`;
+      tb.appendChild(tr);
+      mobileCards.push(mobileRecordCard({
+        eyebrow: `Question ${position}`, title: clue,
+        actionHtml: `<button class="btn ghost" type="button" ${attrs} aria-label="Read question ${position}">Read question</button>${studyLaterAction}`
+      }));
+      return;
+    }
     tr.innerHTML = `<td class='stat'>${group ? `${number} / ${group.questionIds.length}` : idx + 1}</td><td>${group ? `<div class="library-bowl-context"><strong>${escHtml(group.topic)}</strong></div><p class="library-bowl-clue">${escHtml(it.question)}</p>` : ''}<button class="library-answer-button" type="button" data-library-index="${idx}" data-bowl-topic-id="${escHtml(group?.id || '')}" data-bowl-question-number="${number || ''}">${escHtml(it.answer)}</button></td><td>${escHtml((it.aliases || []).slice(0, 3).join(', '))}</td><td>${escHtml(it.meta?.category || '')}</td><td>${escHtml(getEraName(it.meta?.era || ''))}</td><td>${escHtml(it.meta?.source || '')}</td><td>${studyLaterAction}</td>`;
     tb.appendChild(tr);
     mobileCards.push(mobileRecordCard({

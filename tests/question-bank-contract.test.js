@@ -86,3 +86,19 @@ test('dashboard Library shortcuts choose browsing without overriding explicit se
     '?drill=1&view=library&setId=fixture', '?drill=1&view=library&remediation=1'
   ]) assert.equal(chooseLibrary(query), false, query);
 });
+
+test('Library reader starts with clues and keeps answer details behind the reveal control', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  assert.match(html, /<dialog id="lib-reader"[^>]+aria-labelledby="lib-reader-title"/);
+  assert.match(html, /id="lib-reader-answer" hidden/);
+  assert.match(html, /id="lib-answer-reference" type="checkbox">/);
+  const marker = app.indexOf('if (!reference) {', app.indexOf('function renderLibraryTable()'));
+  const clueRows = app.slice(marker, app.indexOf('return;', marker));
+  assert.match(clueRows, /it\.question/);
+  assert.match(clueRows, /mobileRecordCard/);
+  assert.doesNotMatch(clueRows, /it\.answer|it\.aliases|meta\?\.source|group\.topic/);
+  assert.match(app, /const entries = libraryMatchingEntries\(\);\s+const position = entries\.findIndex/);
+  assert.match(app, /answer\.replaceChildren\(\);\s+answer\.hidden = true;/);
+  assert.match(app, /\['Answer', it\.answer[^\n]+\['Aliases', aliases\][^\n]+\['Packet', packets\]/);
+});

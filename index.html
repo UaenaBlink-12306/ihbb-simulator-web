@@ -514,6 +514,24 @@
     </div>
   </section>
 
+  <dialog id="lib-reader" class="card" aria-labelledby="lib-reader-title">
+    <div class="section-head">
+      <div>
+        <p id="lib-reader-position" class="eyebrow" aria-live="polite"></p>
+        <h2 id="lib-reader-title" class="card-title" tabindex="-1" autofocus>Read a question</h2>
+      </div>
+      <button id="lib-reader-close" class="btn ghost" type="button">Close</button>
+    </div>
+    <p id="lib-reader-clue" class="library-question-text"></p>
+    <div id="lib-reader-answer" hidden aria-live="polite"></div>
+    <div class="inline-actions lib-reader-actions">
+      <button id="lib-reader-prev" class="btn ghost" type="button">Previous</button>
+      <button id="lib-reader-next" class="btn ghost" type="button">Next</button>
+      <button id="lib-reader-reveal" class="btn pri" type="button" aria-controls="lib-reader-answer" aria-expanded="false">Reveal answer</button>
+      <button id="lib-reader-save" class="btn ghost" type="button">Study Later</button>
+    </div>
+  </dialog>
+
   <!-- LIBRARY -->
   <section id="view-library" class="view">
     <div class="library-shell">
@@ -567,17 +585,20 @@
         </div>
         <div id="lib-bowl-sets" class="library-bowl-set-list" hidden></div>
         <div id="lib-question-results">
+        <label class="pill library-reference-toggle" for="lib-answer-reference">
+          <input id="lib-answer-reference" type="checkbox"> Show answers in list
+        </label>
         <p id="lib-empty-status" class="muted" role="status" style="margin:0;"></p>
         <div id="lib-table-frame" class="table-frame library-table-frame">
           <table id="tbl-lib">
             <thead>
               <tr>
                 <th>#</th>
-                <th>Answer</th>
-                <th>Aliases</th>
+                <th id="lib-question-column">Clue</th>
+                <th id="lib-alias-column" hidden>Aliases</th>
                 <th>Region</th>
                 <th>Era</th>
-                <th>Source</th>
+                <th id="lib-source-column" hidden>Source</th>
                 <th>Actions</th>
               </tr>
             </thead>
