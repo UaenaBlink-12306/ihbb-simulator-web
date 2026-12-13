@@ -102,3 +102,49 @@ test('Library reader starts with clues and keeps answer details behind the revea
   assert.match(app, /answer\.replaceChildren\(\);\s+answer\.hidden = true;/);
   assert.match(app, /\['Answer', it\.answer[^\n]+\['Aliases', aliases\][^\n]+\['Packet', packets\]/);
 });
+
+test('last Setup drill uses scoped storage and validates before touching the active set', () => {
+  const app = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const source = app.slice(app.indexOf('function lastSetupDrillKey()'), app.indexOf("for (const id of ['startSession', 'startSessionMobile'"));
+  const vm = require('node:vm');
+  const log = [];
+  const saved = new Map();
+  const node = { options: [], value: '' };
+  let user = 'one';
+  const state = {
+    BASE_KEY_LAST_DRILL: 'last', StorageScopeReady: true, ASSIGNMENT_ID: '', BROWSED_SET_ID: '',
+    AssignmentSessionActive: false, App: { size: 20, filters: { cats: ['Europe'], src: 'original' } },
+    Library: { sets: [{ id: 'current' }, { id: 'wanted' }], activeSetId: 'current' },
+    Settings: { captions: true, rate: 1.2 },
+    scopedStorageKey: key => key + '_' + user,
+    clamp: (n, min, max) => Math.max(min, Math.min(max, n)),
+    rate: () => 1.2, localStorage: { setItem: (k, v) => saved.set(k, v) },
+    safeReadJson: key => JSON.parse(saved.get(key) || 'null'),
+    toast: msg => log.push(msg), $: () => node, buildFilteredPoolFromSet: (set, filters) => set && filters.cats.length ? [{}] : [],
+    applyPreset: options => log.push(options), renderLibrarySelectors: () => {}, renderSourceChips: () => {},
+    saveLibrarySafe: () => {}, startSession: () => log.push('started')
+  };
+  const run = expr => vm.runInContext(expr, ctx);
+  const ctx = vm.createContext(state);
+  run(source);
+  run("saveLastSetupDrill('wanted')");
+  user = 'two';
+  run('startLastSetupDrill()');
+  assert.match(log.pop(), /Start a regular drill/);
+  assert.equal(state.Library.activeSetId, 'current');
+  user = 'one';
+  run('startLastSetupDrill()');
+  assert.equal(state.Library.activeSetId, 'wanted');
+  assert.equal(log.pop(), 'started');
+  const options = log.pop();
+  assert.equal(options.filters.cats[0], 'Europe');
+  assert.equal(options.filters.src, 'original');
+  assert.equal(options.size, 20);
+  assert.equal(options.captions, true);
+  assert.equal(options.rate, 1.2);
+  state.Library.activeSetId = 'current';
+  state.Library.sets = [{ id: 'current' }];
+  run('startLastSetupDrill()');
+  assert.match(log.pop(), /no available questions/);
+  assert.equal(state.Library.activeSetId, 'current');
+});

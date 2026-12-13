@@ -81,6 +81,7 @@ const BASE_KEY_SESS = 'ihbb_v2_sessions';
 const BASE_KEY_WRONG = 'ihbb_v2_wrong_srs';   // { [id]: {box,dueAt,lastSeen,lapses,answer,aliases,q} }
 const BASE_KEY_LIBRARY = 'ihbb_v2_library';     // {sets:[{id,name,items:[]}], activeSetId}
 const BASE_KEY_PRESETS = 'ihbb_v2_presets';
+const BASE_KEY_LAST_DRILL = 'ihbb_v2_last_setup_drill';
 const KEY_WRONG_SYNC_SEEN = 'ihbb_v2_wrong_sync_seen'; // per-user marker: <prefix>_<userId>
 const KEY_SESS_SYNC_SEEN = 'ihbb_v2_session_sync_seen'; // per-user marker: <prefix>_<userId>
 const BASE_KEY_COACH_LOCAL = 'ihbb_v2_coach_attempts';
@@ -5179,19 +5180,19 @@ function applyPreset(p) {
 }
 
 /********************* Pool build & UI helpers *********************/
-function buildFilteredPoolFromSet(set) {
+function buildFilteredPoolFromSet(set, filters = App.filters) {
   if (!set) return [];
-  if (App.filters.bowlTopic) return IHBBBowlTopics.groupItems(set, App.filters.bowlTopic);
+  if (filters.bowlTopic) return IHBBBowlTopics.groupItems(set, filters.bowlTopic);
   let arr = set.items.slice();
-  if (Array.isArray(App.filters.cats) && App.filters.cats.length) {
-    arr = arr.filter(it => App.filters.cats.includes((it.meta?.category || '')));
+  if (Array.isArray(filters.cats) && filters.cats.length) {
+    arr = arr.filter(it => filters.cats.includes((it.meta?.category || '')));
   }
-  if (App.filters.cat) arr = arr.filter(it => (it.meta?.category || '') === App.filters.cat);
-  if (Array.isArray(App.filters.eras) && App.filters.eras.length) arr = arr.filter(it => App.filters.eras.includes((it.meta?.era || '')));
-  else if (App.filters.era) arr = arr.filter(it => (it.meta?.era || '') === App.filters.era);
-  if (App.filters.src) arr = arr.filter(it => {
+  if (filters.cat) arr = arr.filter(it => (it.meta?.category || '') === filters.cat);
+  if (Array.isArray(filters.eras) && filters.eras.length) arr = arr.filter(it => filters.eras.includes((it.meta?.era || '')));
+  else if (filters.era) arr = arr.filter(it => (it.meta?.era || '') === filters.era);
+  if (filters.src) arr = arr.filter(it => {
     const src = String(it.meta?.source || 'original').trim().toLowerCase();
-    const filterSrc = String(App.filters.src || '').trim().toLowerCase();
+    const filterSrc = String(filters.src || '').trim().toLowerCase();
     return filterSrc ? src === filterSrc : true;
   });
   return arr;
@@ -5462,7 +5463,7 @@ function srsMark(itemId, isRight) {
 function srsDueList() { const s = getSRS(); const now = Date.now(); return Object.entries(s).filter(([_, rec]) => (rec.dueAt || 0) <= now).map(([id]) => id); }
 
 /********************* Session Flow *********************/
-function startSession({ reviewItems = null, historyReplay = null } = {}) {
+function startSession({ reviewItems = null, historyReplay = null, rememberSetup = false } = {}) {
   const orderedItems = historyReplay?.items || reviewItems;
   const fromReview = Array.isArray(orderedItems) && orderedItems.length > 0;
   if (fromReview && (ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive)) return;
@@ -5524,6 +5525,10 @@ function startSession({ reviewItems = null, historyReplay = null } = {}) {
   renderPracticeBowlTopic();
   App.sessionOverrideItems = null;
 
+  if (rememberSetup && !fromReview && !practicingWrongBank && !hasSessionOverride
+    && !ASSIGNMENT_ID && !BROWSED_SET_ID && !AssignmentSessionActive && set?.id) {
+    saveLastSetupDrill(set.id);
+  }
   App.startTs = performance.now();
   saveAssignmentProgress();
   updateHeader();
@@ -6491,18 +6496,72 @@ $('autoAdvanceDelay')?.addEventListener('input', () => {
   const el = $('autoAdvanceDelay'); Settings.autoAdvanceDelay = parseInt((el && el.value) || '1', 10) || 1; saveSettings(); updateSetupOverview();
 });
 
-function startLastPresetSession() {
-  const first = Object.values(Presets)[0];
-  if (first) applyPreset(first);
+function lastSetupDrillKey() {
+  return scopedStorageKey(BASE_KEY_LAST_DRILL);
+}
+
+function normalizeLastSetupDrill(value) {
+  if (value?.version !== 1 || typeof value.setId !== 'string' || !value.setId
+    || !value.filters || !value.options
+    || !(value.size === 'all' || Number.isInteger(value.size) && value.size >= 1 && value.size <= 500)) return null;
+  const str = v => typeof v === 'string' ? v : '';
+  const list = v => Array.isArray(v) ? v.filter(x => typeof x === 'string' && x) : [];
+  const f = value.filters;
+  const o = value.options;
+  return {
+    version: 1, setId: value.setId, size: value.size,
+    filters: { cat: str(f.cat), cats: list(f.cats), era: str(f.era), eras: list(f.eras), src: str(f.src), bowlTopic: str(f.bowlTopic) },
+    options: {
+      voice: str(o.voice), rate: Number.isFinite(o.rate) ? clamp(o.rate, 0.8, 1.25) : 1,
+      strict: !!o.strict, autoAdvance: !!o.autoAdvance,
+      autoAdvanceDelay: Number.isFinite(o.autoAdvanceDelay) ? clamp(o.autoAdvanceDelay, 1, 5) : 1,
+      cueTicks: !!o.cueTicks, cueBeep: !!o.cueBeep, haptics: !!o.haptics, captions: !!o.captions
+    }
+  };
+}
+
+function saveLastSetupDrill(setId) {
+  if (!StorageScopeReady) return;
+  const value = normalizeLastSetupDrill({
+    version: 1, setId, size: App.size, filters: App.filters,
+    options: { ...Settings, rate: rate() }
+  });
+  if (!value) return;
+  try { localStorage.setItem(lastSetupDrillKey(), JSON.stringify(value)); } catch { /* Keep practice available without storage. */ }
+}
+
+function startLastSetupDrill() {
+  if (ASSIGNMENT_ID || BROWSED_SET_ID || AssignmentSessionActive) return;
+  const snapshot = StorageScopeReady ? normalizeLastSetupDrill(safeReadJson(lastSetupDrillKey(), null)) : null;
+  if (!snapshot) {
+    toast('Start a regular drill from Setup first to save its settings.');
+    return;
+  }
+  const set = Library.sets.find(s => s.id === snapshot.setId);
+  if (!set || !buildFilteredPoolFromSet(set, snapshot.filters).length) {
+    toast('The last drill has no available questions. Choose a set or change filters in Setup.');
+    return;
+  }
+  Library.activeSetId = set.id;
+  // Reuse the preset control sync, without changing any named preset.
+  const voice = [...($('voiceSel')?.options || [])].some(o => o.value === snapshot.options.voice)
+    ? snapshot.options.voice : Settings.voice;
+  Settings.rate = snapshot.options.rate;
+  applyPreset({ ...snapshot.options, voice, size: snapshot.size, filters: { ...snapshot.filters,
+    eras: snapshot.filters.eras.length ? snapshot.filters.eras : snapshot.filters.era ? [snapshot.filters.era] : []
+  } });
+  renderLibrarySelectors();
+  renderSourceChips();
+  saveLibrarySafe('remember last drill set selection');
+  const preset = $('presetSel'); if (preset) preset.value = '';
   startSession();
 }
 
-$('startSession')?.addEventListener('click', startSession);
-$('startSessionMobile')?.addEventListener('click', startSession);
-$('startSessionDock')?.addEventListener('click', startSession);
-$('startLast')?.addEventListener('click', startLastPresetSession);
-$('startLastMobile')?.addEventListener('click', startLastPresetSession);
-$('startLastDock')?.addEventListener('click', startLastPresetSession);
+for (const id of ['startSession', 'startSessionMobile', 'startSessionDock']) {
+  $(id)?.addEventListener('click', () => startSession({ rememberSetup: true }));
+}
+const lastDrillButtons = ['startLast', 'startLastMobile', 'startLastDock'].map($).filter(Boolean);
+lastDrillButtons.forEach(button => button.addEventListener('click', startLastSetupDrill));
 document.querySelectorAll('[data-open-session-options="true"]').forEach((link) => {
   link.addEventListener('click', (e) => {
     e.preventDefault();
@@ -7284,6 +7343,7 @@ async function tryFetchDefault() {
   if (!BROWSED_SET_ID) applyPendingRemediationPack();
   updateSetupOverview();
   renderCoachChatChrome();
+  if (!ASSIGNMENT_ID && !BROWSED_SET_ID) lastDrillButtons.forEach(button => { button.disabled = false; });
   if (BROWSED_SET_ID) await launchBrowsedQuestionSet();
   else if (!OPEN_LIBRARY_ON_LOAD && !(ASSIGNMENT_ID && HAS_ASSIGNMENT_PAYLOAD)) await applyPendingCoachChatAction();
   if (!OPEN_LIBRARY_ON_LOAD) setTimeout(() => { maybeAutoOpenCoachChat('init'); }, 500);
