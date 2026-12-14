@@ -6745,6 +6745,7 @@ function renderLibraryBowlSets() {
             <p class="library-bowl-set-answer"><strong>Answer:</strong> ${escHtml(item.answer)}</p></li>`).join('')}
         </ol>
       </details>
+      <button class="btn ghost" type="button" data-reader-group="${escHtml(group.id)}" aria-label="Read ${escHtml(group.topic)} set">Read this set</button>
       <button class="btn pri" type="button" data-library-practice-bowl-set="${escHtml(group.id)}" aria-label="Practice entire ${escHtml(group.topic)} set">Practice entire set</button>
     </article>`).join('');
   if (!matches.length) list.innerHTML = '<div class="list-empty"><p>No third-quarter sets match.</p><p class="muted">Try another topic or packet name, or clear the filters.</p></div>';
@@ -6820,9 +6821,12 @@ $('lib-answer-reference')?.addEventListener('change', renderLibraryTable);
 let LibraryReader = null;
 
 function renderLibraryReader() {
-  const { entries, position } = LibraryReader;
+  const { entries, position, group } = LibraryReader;
   const { it } = entries[position];
   $('lib-reader-position').textContent = `Question ${position + 1} of ${entries.length}`;
+  $('lib-reader-title').textContent = group?.topic || 'Read a question';
+  $('lib-reader-prompt').textContent = group?.prompt || '';
+  $('lib-reader-prompt').hidden = !group?.prompt;
   $('lib-reader-clue').textContent = it.question || 'No question text available.';
   const answer = $('lib-reader-answer');
   answer.replaceChildren();
@@ -6844,11 +6848,16 @@ function syncLibraryReaderSave() {
 function openLibraryReader(trigger) {
   const dialog = $('lib-reader');
   if (!dialog || dialog.open) return;
-  const entries = libraryMatchingEntries();
-  const position = entries.findIndex(({ idx }) => idx === Number(trigger.dataset.readerIndex));
-  if (position < 0) return;
   const set = getActiveSet();
-  LibraryReader = { entries, position, trigger, setId: set?.id, groups: set?.bowlThirdQuarterGroups || [] };
+  const groupId = trigger.dataset.readerGroup;
+  const group = groupId ? IHBBBowlTopics.selectedGroup(set, groupId) : null;
+  if (groupId && !group) return;
+  const entries = group
+    ? IHBBBowlTopics.groupItems(set, groupId).map(it => ({ it }))
+    : libraryMatchingEntries();
+  const position = group ? 0 : entries.findIndex(({ idx }) => idx === Number(trigger.dataset.readerIndex));
+  if (!entries.length || position < 0) return;
+  LibraryReader = { entries, position, trigger, group, setId: set?.id, groups: group ? [group] : set?.bowlThirdQuarterGroups || [] };
   renderLibraryReader();
   dialog.showModal();
 }
@@ -6902,12 +6911,14 @@ $('lib-reader')?.addEventListener('close', () => {
   $('lib-reader-answer').replaceChildren();
   $('lib-reader-answer').hidden = true;
   if (!state) return;
-  const { trigger, setId } = state;
+  const { trigger, setId, group } = state;
+  const key = group ? 'readerGroup' : 'readerItem';
+  const selector = group ? '[data-reader-group]' : '[data-reader-item]';
   const restore = trigger.isConnected && trigger.getClientRects().length ? trigger
-    : setId === getActiveSet()?.id && [...document.querySelectorAll('[data-reader-item]')].find(
-      button => button.dataset.readerItem === trigger.dataset.readerItem && button.getClientRects().length
+    : setId === getActiveSet()?.id && [...document.querySelectorAll(selector)].find(
+      button => button.dataset[key] === trigger.dataset[key] && button.getClientRects().length
     );
-  (restore || $('lib-answer-reference'))?.focus();
+  (restore || $(group ? 'lib-search' : 'lib-answer-reference'))?.focus();
 });
 
 function closeLibraryQuestionModal() {
@@ -6954,7 +6965,7 @@ function openLibraryQuestionModal(item, index, group = null, number = null) {
 }
 
 document.addEventListener('click', (e) => {
-  const readerButton = e.target.closest?.('[data-reader-index]');
+  const readerButton = e.target.closest?.('[data-reader-index], [data-reader-group]');
   if (readerButton) {
     openLibraryReader(readerButton);
     return;

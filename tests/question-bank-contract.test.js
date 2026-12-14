@@ -98,9 +98,32 @@ test('Library reader starts with clues and keeps answer details behind the revea
   assert.match(clueRows, /it\.question/);
   assert.match(clueRows, /mobileRecordCard/);
   assert.doesNotMatch(clueRows, /it\.answer|it\.aliases|meta\?\.source|group\.topic/);
-  assert.match(app, /const entries = libraryMatchingEntries\(\);\s+const position = entries\.findIndex/);
+  assert.match(app, /: libraryMatchingEntries\(\);\s+const position = group \? 0 : entries\.findIndex/);
   assert.match(app, /answer\.replaceChildren\(\);\s+answer\.hidden = true;/);
   assert.match(app, /\['Answer', it\.answer[^\n]+\['Aliases', aliases\][^\n]+\['Packet', packets\]/);
+});
+
+test('category reader opens the exact ordered pack even when a question belongs to two packs', () => {
+  const app = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const source = app.slice(app.indexOf('function openLibraryReader('), app.indexOf('function moveLibraryReader('));
+  const IHBBBowlTopics = require('../bowl-topics.js');
+  const a = { id: 'a' }, b = { id: 'b' }, c = { id: 'c' };
+  const one = { id: 'one', prompt: 'First prompt', questionIds: ['a', 'b'] };
+  const two = { id: 'two', prompt: 'Second prompt', questionIds: ['b', 'c', 'a'] };
+  const set = { id: 'bank', items: [a, b, c], bowlThirdQuarterGroups: [one, two] };
+  const dialog = { showModal() { this.open = true; } };
+  const context = {
+    $: () => dialog, getActiveSet: () => set, IHBBBowlTopics,
+    libraryMatchingEntries: () => [{ it: a, idx: 0 }],
+    renderLibraryReader: () => {}
+  };
+  require('node:vm').runInNewContext(source + ';this.openReader = openLibraryReader;', context);
+  context.openReader({ dataset: { readerGroup: 'two' } });
+  assert.equal(context.LibraryReader.group, two);
+  assert.equal(context.LibraryReader.groups.length, 1);
+  assert.equal(context.LibraryReader.entries.map(({ it }) => it.id).join(','), 'b,c,a');
+  assert.equal(context.LibraryReader.position, 0);
+  assert.equal(dialog.open, true);
 });
 
 test('last Setup drill uses scoped storage and validates before touching the active set', () => {
