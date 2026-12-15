@@ -14,9 +14,9 @@
 
             function homeworkHtml(item, studentId, studentName = '', avatar = '') {
                 const submission = item.submission;
-                const status = data.dueStatus(item.dueDate, submission?.submittedAt);
+                const status = item.statusLabel || data.dueStatus(item.dueDate, submission?.submittedAt);
                 const metadata = [item.className, item.dueDate ? `Due ${formatDate(item.dueDate)}` : 'No due date',
-                    submission?.submittedAt ? `Submitted ${formatDateTime(submission.submittedAt)}` : 'No submission yet'].filter(Boolean).join(' · ');
+                    submission?.submittedAt ? `Submitted ${formatDateTime(submission.submittedAt)}` : (submission ? 'Verified submission' : (item.missingLabel || 'No submission yet'))].filter(Boolean).join(' · ');
                 const copy = `${avatar}<div class="item-copy"><span class="item-title">${esc(studentName || item.title || 'Homework')}</span><span class="item-meta">${esc(metadata)}</span></div>`;
                 const statusHtml = `<span class="status-pill ${status === 'Overdue' || status === 'Submitted late' ? 'overdue' : (submission ? 'done' : 'pending')}">${esc(status)}</span>`;
                 if (!submission) return `<div class="list-item">${copy}${statusHtml}</div>`;
@@ -25,6 +25,36 @@
                     <summary>${copy}${statusHtml}<span class="item-score">${esc(`${submission.correct}/${submission.total} · ${score}`)}</span></summary>
                     <div class="teacher-result-body" data-homework-body><p class="muted">Open this review to load saved answers.</p></div>
                 </details>`;
+            }
+
+            function submissionRosterHtml(rows) {
+                const submitted = rows.filter(row => row.item.submission).length;
+                const control = ++nextControl;
+                return `<div data-submission-roster>
+                    <div class="teacher-result-tools"><div class="input-group">
+                        <label for="submission-filter-${control}">Submission status</label>
+                        <select id="submission-filter-${control}" data-submission-filter>
+                            <option value="all">All students (${rows.length})</option>
+                            <option value="submitted">Submitted (${submitted})</option>
+                            <option value="missing">No verified submission (${rows.length - submitted})</option>
+                        </select>
+                    </div></div>
+                    <p class="muted" data-submission-count aria-live="polite">Showing ${rows.length} of ${rows.length} students</p>
+                    ${rows.map(({ item, studentId, studentName, avatar }) => `<div data-submission-row="${item.submission ? 'submitted' : 'missing'}">${homeworkHtml(item, studentId, studentName, avatar)}</div>`).join('')}
+                    <p class="muted" data-submission-empty hidden>No students match this filter.</p>
+                </div>`;
+            }
+
+            function filterSubmissionRoster(select) {
+                const roster = select.closest('[data-submission-roster]');
+                const rows = [...roster.querySelectorAll('[data-submission-row]')];
+                let visible = 0;
+                for (const row of rows) {
+                    row.hidden = select.value !== 'all' && row.dataset.submissionRow !== select.value;
+                    if (!row.hidden) visible++;
+                }
+                roster.querySelector('[data-submission-count]').textContent = `Showing ${visible} of ${rows.length} students`;
+                roster.querySelector('[data-submission-empty]').hidden = visible !== 0;
             }
 
             function questionReviewHtml(rows, note, canOverride = false) {
@@ -246,6 +276,7 @@
                     }
                 }, true);
                 for (const eventName of ['input', 'change']) container.addEventListener(eventName, event => {
+                    if (eventName === 'change' && event.target.matches('[data-submission-filter]')) filterSubmissionRoster(event.target);
                     if (event.target.matches('[data-result-outcome], [data-result-search]')) filterQuestions(event.target.closest('[data-question-review]'));
                     if (event.target.matches('[data-practice-range], [data-practice-kind], [data-practice-search]')) renderPractice(event.target.closest('[data-practice-student]'));
                 });
@@ -262,7 +293,7 @@
                 });
             }
 
-            return { homeworkHtml, practiceHistoryHtml, mount };
+            return { homeworkHtml, submissionRosterHtml, practiceHistoryHtml, mount };
         }
     };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

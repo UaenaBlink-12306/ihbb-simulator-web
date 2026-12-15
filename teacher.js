@@ -3170,13 +3170,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         const { data: assign, error: assignmentError } = await sb.from('assignments').select('id, class_id, title, due_date').eq('id', assignId).single();
         if (assignmentError) throw assignmentError;
         // Get all students in the class
-        const { data: classStudents, error: rosterError } = await sb.from('class_students').select('student_id').eq('class_id', assign?.class_id);
+        const { data: classStudents, error: rosterError, count: rosterCount } = await sb.from('class_students').select('student_id, joined_at', { count: 'exact' }).eq('class_id', assign?.class_id);
         if (rosterError) throw rosterError;
         const allStudentIds = (classStudents || []).map(s => s.student_id);
 
         // Get submissions
-        const { data: subs, error: submissionError } = await sb.from('assignment_submissions').select('*').eq('assignment_id', assignId).eq('verified', true);
+        const { data: subs, error: submissionError, count: submissionCount } = await sb.from('assignment_submissions').select('student_id, correct, total, submitted_at', { count: 'exact' }).eq('assignment_id', assignId).eq('verified', true);
         if (submissionError) throw submissionError;
+        if (rosterCount !== allStudentIds.length || submissionCount !== (subs || []).length) {
+            throw new Error('The full roster or submission list is unavailable.');
+        }
         const subMap = {};
         (subs || []).forEach(s => subMap[s.student_id] = s);
 
@@ -3196,17 +3199,21 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         if (!allStudentIds.length) { showModal('Submissions', '<p class="muted">No students in this class.</p>'); return; }
 
-        const html = allStudentIds.map(sid => {
+        const rows = classStudents.map(({ student_id: sid, joined_at: joinedAt }) => {
             const sub = subMap[sid];
             const student = profileMap[sid] || { name: 'Unnamed', avatarId: normalizeAvatarId('') };
             const item = {
                 assignmentId: assignId, title: assign.title, dueDate: assign.due_date || '',
-                submission: sub ? { correct: sub.correct, total: sub.total, submittedAt: sub.submitted_at } : null
+                submission: sub ? { correct: sub.correct, total: sub.total, submittedAt: sub.submitted_at } : null,
+                missingLabel: 'No verified submission',
+                statusLabel: !sub && assign.due_date && joinedAt
+                    && window.TeacherResults.dueStatus(assign.due_date, joinedAt) === 'Submitted late' ? 'Joined after due date'
+                    : sub && !sub.submitted_at ? 'Submitted' : null
             };
-            return teacherResultView.homeworkHtml(item, sid, student.name, userAvatarHtml(student.avatarId, student.name));
-        }).join('');
+            return { item, studentId: sid, studentName: student.name, avatar: userAvatarHtml(student.avatarId, student.name) };
+        });
         const doneCount = allStudentIds.filter(sid => subMap[sid]).length;
-        showModal(`${assign.title || 'Homework'} — ${doneCount}/${allStudentIds.length} submitted`, html, { wide: true });
+        showModal(`${assign.title || 'Homework'} — ${doneCount}/${allStudentIds.length} submitted`, teacherResultView.submissionRosterHtml(rows), { wide: true });
         } catch (error) {
             showAlert(`Scores could not be loaded: ${error?.message || error}`, 'error');
         }

@@ -137,3 +137,33 @@ test('actual Practice Hub recording and cloud normalization retain detailed snap
     assert.equal(saved.sid, 'storage-full-session', 'cloud sync must still receive the complete record');
     assert.equal(warned, true);
 });
+
+test('assignment roster filters by verified record, not score, without replacing rows', () => {
+    const sandbox = { TeacherResults: reports };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../teacher-results-view.js'), 'utf8'), sandbox);
+    const view = sandbox.TeacherResultView.create({ formatDate: d => d, formatDateTime: d => d });
+    const make = (item) => ({ item: { assignmentId: 'a', dueDate: '2026-12-14', ...item }, studentId: 's' });
+    const html = view.submissionRosterHtml([
+        make({ submission: { correct: 0, total: 10, submittedAt: '2026-12-14T10:00:00' } }),
+        make({ submission: { correct: 1, total: 10, submittedAt: '2026-12-15T10:00:00' } }),
+        make({ submission: null, missingLabel: 'No verified submission', statusLabel: 'Joined after due date' })
+    ]);
+    assert.match(html, /Submitted \(2\)/);
+    assert.match(html, /No verified submission \(1\)/);
+    assert.match(html, /0\/10 · 0%/);
+    assert.match(html, /Submitted late/);
+    assert.match(html, /Joined after due date/);
+    const listener = {};
+    view.mount({ querySelectorAll: () => [], addEventListener: (name, cb) => { listener[name] = cb; } });
+    const rows = ['submitted', 'submitted', 'missing'].map(submissionRow => ({ dataset: { submissionRow } }));
+    const count = {}, empty = {};
+    const roster = { querySelectorAll: () => rows, querySelector: selector => selector === '[data-submission-count]' ? count : empty };
+    const target = { value: 'missing', matches: s => s === '[data-submission-filter]', closest: () => roster };
+    listener.change({ target });
+    assert.deepEqual(rows.map(row => row.hidden), [true, true, false]);
+    assert.equal(count.textContent, 'Showing 1 of 3 students');
+    assert.equal(empty.hidden, true);
+    target.value = 'all';
+    listener.change({ target });
+    assert.deepEqual(rows.map(row => row.hidden), [false, false, false]);
+});
