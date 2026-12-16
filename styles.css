@@ -14176,7 +14176,7 @@ html[data-theme="light"] :is(.admin-inline-code, .admin-table-details pre) {
   margin-bottom: 10px;
   cursor: pointer;
 }
-#lib-alias-column[hidden], #lib-source-column[hidden], #lib-reader-answer[hidden] { display: none !important; }
+#lib-alias-column[hidden], #lib-source-column[hidden], #lib-reader-answer[hidden], #lib-reader-restart[hidden] { display: none !important; }
 .library-reader-link { white-space: normal; overflow-wrap: anywhere; line-height: 1.55; }
 #lib-reader {
   box-sizing: border-box;

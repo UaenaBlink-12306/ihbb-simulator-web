@@ -6745,7 +6745,7 @@ function renderLibraryBowlSets() {
             <p class="library-bowl-set-answer"><strong>Answer:</strong> ${escHtml(item.answer)}</p></li>`).join('')}
         </ol>
       </details>
-      <button class="btn ghost" type="button" data-reader-group="${escHtml(group.id)}" aria-label="Read ${escHtml(group.topic)} set">Read this set</button>
+      <button class="btn ghost" type="button" data-reader-group="${escHtml(group.id)}" aria-label="${escHtml(groupReaderLabel(getActiveSet()?.id, group, items, true))}">${escHtml(groupReaderLabel(getActiveSet()?.id, group, items))}</button>
       <button class="btn pri" type="button" data-library-practice-bowl-set="${escHtml(group.id)}" aria-label="Practice entire ${escHtml(group.topic)} set">Practice entire set</button>
     </article>`).join('');
   if (!matches.length) list.innerHTML = '<div class="list-empty"><p>No third-quarter sets match.</p><p class="muted">Try another topic or packet name, or clear the filters.</p></div>';
@@ -6820,6 +6820,48 @@ $('lib-answer-reference')?.addEventListener('change', renderLibraryTable);
 
 let LibraryReader = null;
 
+function groupReaderKey(setId, groupId) {
+  if (!StorageScopeReady || !StorageScopeUserId || !setId || !groupId) return null;
+  return scopedStorageKey('ihbb_v1_category_reader') + ':' + JSON.stringify([setId, groupId]);
+}
+
+function groupReaderRevision(group, items) {
+  const input = JSON.stringify([group.topic, group.prompt, group.packet,
+    items.map(it => [it.id, it.question, it.answer, it.aliases])]);
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) hash = Math.imul(hash ^ input.charCodeAt(i), 16777619);
+  return hash >>> 0;
+}
+
+function groupReaderPosition(setId, group, items) {
+  const key = groupReaderKey(setId, group.id);
+  if (!key) return 0;
+  const saved = safeReadJson(key, null);
+  if (!Number.isSafeInteger(saved?.position) || saved.position <= 0 || saved.position >= items.length
+    || items[saved.position].id !== saved.questionId || saved.revision !== groupReaderRevision(group, items)) return 0;
+  return saved.position;
+}
+
+function groupReaderLabel(setId, group, items, accessible = false) {
+  const position = groupReaderPosition(setId, group, items);
+  if (!position) return accessible ? `Read ${group.topic} set` : 'Read this set';
+  const label = `Resume at question ${position + 1} of ${items.length}`;
+  return accessible ? `${label}: ${group.topic}` : label;
+}
+
+function saveGroupReaderPosition(state) {
+  if (!state.group || state.storageScope !== StorageScopeUserId) return;
+  const key = groupReaderKey(state.setId, state.group.id);
+  if (!key) return;
+  try {
+    if (state.position === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify({
+      position: state.position, questionId: state.entries[state.position].it.id,
+      revision: state.revision
+    }));
+  } catch { /* Reading remains available when storage is blocked. */ }
+}
+
 function renderLibraryReader() {
   const { entries, position, group } = LibraryReader;
   const { it } = entries[position];
@@ -6833,6 +6875,7 @@ function renderLibraryReader() {
   answer.hidden = true;
   $('lib-reader-reveal').setAttribute('aria-expanded', 'false');
   $('lib-reader-reveal').textContent = 'Reveal answer';
+  $('lib-reader-restart').hidden = !group || position === 0;
   $('lib-reader-prev').disabled = position === 0;
   $('lib-reader-next').disabled = position === entries.length - 1;
   syncLibraryReaderSave();
@@ -6855,9 +6898,10 @@ function openLibraryReader(trigger) {
   const entries = group
     ? IHBBBowlTopics.groupItems(set, groupId).map(it => ({ it }))
     : libraryMatchingEntries();
-  const position = group ? 0 : entries.findIndex(({ idx }) => idx === Number(trigger.dataset.readerIndex));
+  const position = group ? groupReaderPosition(set.id, group, entries.map(({ it }) => it)) : entries.findIndex(({ idx }) => idx === Number(trigger.dataset.readerIndex));
   if (!entries.length || position < 0) return;
-  LibraryReader = { entries, position, trigger, group, setId: set?.id, groups: group ? [group] : set?.bowlThirdQuarterGroups || [] };
+  LibraryReader = { entries, position, trigger, group, setId: set?.id, storageScope: StorageScopeUserId,
+    revision: group ? groupReaderRevision(group, entries.map(({ it }) => it)) : null, groups: group ? [group] : set?.bowlThirdQuarterGroups || [] };
   renderLibraryReader();
   dialog.showModal();
 }
@@ -6867,10 +6911,18 @@ function moveLibraryReader(step) {
   const next = LibraryReader.position + step;
   if (next < 0 || next >= LibraryReader.entries.length) return;
   LibraryReader.position = next;
+  saveGroupReaderPosition(LibraryReader);
   renderLibraryReader();
   if (document.activeElement?.disabled) $('lib-reader-title').focus();
 }
 
+$('lib-reader-restart')?.addEventListener('click', () => {
+  if (!LibraryReader?.group) return;
+  LibraryReader.position = 0;
+  saveGroupReaderPosition(LibraryReader);
+  renderLibraryReader();
+  $('lib-reader-title').focus();
+});
 $('lib-reader-prev')?.addEventListener('click', () => moveLibraryReader(-1));
 $('lib-reader-next')?.addEventListener('click', () => moveLibraryReader(1));
 $('lib-reader-reveal')?.addEventListener('click', () => {
@@ -6918,6 +6970,14 @@ $('lib-reader')?.addEventListener('close', () => {
     : setId === getActiveSet()?.id && [...document.querySelectorAll(selector)].find(
       button => button.dataset[key] === trigger.dataset[key] && button.getClientRects().length
     );
+  if (restore && group && setId === getActiveSet()?.id) {
+    const current = IHBBBowlTopics.selectedGroup(getActiveSet(), group.id);
+    if (current) {
+      const items = IHBBBowlTopics.groupItems(getActiveSet(), group.id);
+      restore.textContent = groupReaderLabel(setId, current, items);
+      restore.setAttribute('aria-label', groupReaderLabel(setId, current, items, true));
+    }
+  }
   (restore || $(group ? 'lib-search' : 'lib-answer-reference'))?.focus();
 });
 

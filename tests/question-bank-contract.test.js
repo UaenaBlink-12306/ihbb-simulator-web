@@ -98,32 +98,58 @@ test('Library reader starts with clues and keeps answer details behind the revea
   assert.match(clueRows, /it\.question/);
   assert.match(clueRows, /mobileRecordCard/);
   assert.doesNotMatch(clueRows, /it\.answer|it\.aliases|meta\?\.source|group\.topic/);
-  assert.match(app, /: libraryMatchingEntries\(\);\s+const position = group \? 0 : entries\.findIndex/);
+  assert.match(app, /: libraryMatchingEntries\(\);\s+const position = group \? groupReaderPosition[^\n]+ : entries\.findIndex/);
   assert.match(app, /answer\.replaceChildren\(\);\s+answer\.hidden = true;/);
   assert.match(app, /\['Answer', it\.answer[^\n]+\['Aliases', aliases\][^\n]+\['Packet', packets\]/);
 });
 
 test('category reader opens the exact ordered pack even when a question belongs to two packs', () => {
   const app = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
-  const source = app.slice(app.indexOf('function openLibraryReader('), app.indexOf('function moveLibraryReader('));
+  const source = app.slice(app.indexOf('function groupReaderKey('), app.indexOf('function renderLibraryReader(')) + app.slice(app.indexOf('function openLibraryReader('), app.indexOf('function moveLibraryReader('));
   const IHBBBowlTopics = require('../bowl-topics.js');
   const a = { id: 'a' }, b = { id: 'b' }, c = { id: 'c' };
   const one = { id: 'one', prompt: 'First prompt', questionIds: ['a', 'b'] };
   const two = { id: 'two', prompt: 'Second prompt', questionIds: ['b', 'c', 'a'] };
   const set = { id: 'bank', items: [a, b, c], bowlThirdQuarterGroups: [one, two] };
   const dialog = { showModal() { this.open = true; } };
+  const values = new Map();
   const context = {
+    StorageScopeReady: true, StorageScopeUserId: 'first',
+    scopedStorageKey: key => key + ':' + context.StorageScopeUserId,
+    safeReadJson: key => { try { return JSON.parse(values.get(key)); } catch { return null; } },
+    localStorage: { setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) },
     $: () => dialog, getActiveSet: () => set, IHBBBowlTopics,
     libraryMatchingEntries: () => [{ it: a, idx: 0 }],
     renderLibraryReader: () => {}
   };
-  require('node:vm').runInNewContext(source + ';this.openReader = openLibraryReader;', context);
+  require('node:vm').runInNewContext(source + ';this.openReader = openLibraryReader; this.save = saveGroupReaderPosition;', context);
   context.openReader({ dataset: { readerGroup: 'two' } });
   assert.equal(context.LibraryReader.group, two);
   assert.equal(context.LibraryReader.groups.length, 1);
   assert.equal(context.LibraryReader.entries.map(({ it }) => it.id).join(','), 'b,c,a');
   assert.equal(context.LibraryReader.position, 0);
   assert.equal(dialog.open, true);
+  const reopen = (group = 'two') => {
+    dialog.open = false;
+    context.openReader({ dataset: { readerGroup: group } });
+    return context.LibraryReader.position;
+  };
+  context.LibraryReader.position = 2;
+  context.save(context.LibraryReader);
+  assert.equal(reopen('one'), 0, 'same question in another pack has no bookmark');
+  assert.equal(reopen(), 2);
+  context.StorageScopeUserId = 'second';
+  assert.equal(reopen(), 0);
+  context.StorageScopeUserId = 'first';
+  assert.equal(reopen(), 2);
+  b.question = 'Edited clue';
+  assert.equal(reopen(), 0, 'edited pack invalidates the old position');
+  context.LibraryReader.position = 1;
+  context.save(context.LibraryReader);
+  assert.equal(reopen(), 1);
+  context.LibraryReader.position = 0;
+  context.save(context.LibraryReader);
+  assert.equal(reopen(), 0);
 });
 
 test('last Setup drill uses scoped storage and validates before touching the active set', () => {
