@@ -181,6 +181,7 @@ test('grade handler labels provider fallbacks and preserves a locked coaching ve
   let providerCalls = 0;
   const sandbox = { module: { exports: {} }, process: { env: { DEEPSEEK_API_KEY: 'fixture-only' } }, console: { warn() {} },
     require: name => name === './_security' ? { requireAiAccess: async () => ({ user: { id: 'fixture-user' } }) }
+      : name === '../lib/numbered-answer' ? require('../lib/numbered-answer')
       : { requestDeepSeekJson: async () => { providerCalls++; throw Object.assign(new Error('unavailable'), { code: 'PROVIDER_TIMEOUT' }); } } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../api/grade.js'), 'utf8'), sandbox);
   let output;
@@ -195,4 +196,50 @@ test('grade handler labels provider fallbacks and preserves a locked coaching ve
   assert.equal(output.source, 'fallback');
   assert.ok(output.coach);
   assert.equal(providerCalls, 2);
+});
+
+test('numbered answers distinguish distinct people and wars before provider or fallback grading', async () => {
+  let calls = 0;
+  const sandbox = { module: { exports: {} }, process: { env: {} }, console: { warn() {} },
+    require: name => name === './_security' ? { requireAiAccess: async () => ({ user: { id: 'fixture' } }) }
+      : name === '../lib/numbered-answer' ? require('../lib/numbered-answer')
+      : { requestDeepSeekJson: async () => { calls++; return { correct: true, reason: 'Spelling variation.' }; } } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../api/grade.js'), 'utf8'), sandbox);
+  async function grade(expected, user_answer, extra) {
+    let result;
+    const res = { status(code) { assert.equal(code, 200); return this; }, json(value) { result = value; } };
+    await sandbox.module.exports({ method: 'POST', body: { expected, user_answer, ...extra } }, res);
+    return result;
+  }
+  for (const key of ['', 'synthetic']) {
+    sandbox.process.env.DEEPSEEK_API_KEY = key;
+    for (const strict of [true, false]) {
+      for (const [expected, given, correct] of [
+        ['World War II', 'World War Two', true], ['World War Two', 'World War II', true],
+        ['World War I', 'World War One', true], ['World War One', 'World War 1', true],
+        ['World War Two', 'World War I', false], ['World War I', 'World War Two', false],
+        ['World War II', 'World War One', false], ['World War One', 'World War 2', false],
+        ['Dom Pedro I', 'Dom Pedro II', false], ['Dom Pedro II', 'Dom Pedro I', false],
+        ['Dom Pedro II', 'Dom Pedro', false], ['Dom Pedro II', 'Dom Pedro 2', true],
+        ['Louis XVI', 'Louis XIV', false], ['Louis XIV', 'Louis 14', true],
+      ]) assert.equal((await grade(expected, given, { strict })).correct, correct, expected + ' / ' + given);
+    }
+  }
+  assert.equal(calls, 0);
+  delete sandbox.process.env.DEEPSEEK_API_KEY;
+  assert.equal((await grade('Dom Pedro I', 'Pedro IV of Portugal', { aliases: ['Pedro IV of Portugal'] })).correct, true);
+  assert.equal((await grade('Dom Pedro II', 'Dom Pedro', { aliases: ['Dom Pedro'] })).correct, true);
+  assert.equal((await grade('Dom Pedro II', 'Dom Pedro I', { aliases: ['Dom Pedro'] })).correct, false);
+  assert.equal((await grade('Carthage', 'Carthge')).correct, true);
+  assert.equal((await grade('Dom Pedro II', 'Dom Pedro I', { coach_only: true, correct: true })).correct, true);
+});
+
+test('browser matcher uses the same numeral rules without a network request', () => {
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../lib/numbered-answer.js'), 'utf8'), { window });
+  assert.equal(window.ihbbNumberedAnswer('World War Two', 'World War II'), true);
+  assert.equal(window.ihbbNumberedAnswer('Louis XIV', 'Louis XVI'), false);
+  assert.equal(window.ihbbNumberedAnswer('Henry V', 'Henry VIII'), false);
+  assert.equal(window.ihbbNumberedAnswer('Apollo 11', 'Apollo 12'), null);
+  assert.equal(window.ihbbNumberedAnswer('Carthge', 'Carthage'), null);
 });

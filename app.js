@@ -7538,7 +7538,7 @@ async function submitAnswer(auto = false) {
     reason = e.code === 'AUTH_REQUIRED' ? 'Please sign in again for AI grading; used local answer matching.'
       : e.code === 'QUOTA_EXCEEDED' ? 'AI request limit reached; used local answer matching.'
       : 'AI grading unavailable after retrying; used local answer matching.';
-    correct = basicMatch(userAns, item.answer, item.aliases);
+    correct = basicMatch(userAns, item.answer, item.aliases) || window.ihbbNumberedAnswer?.(userAns, item.answer, item.aliases || []) === true;
   }
   const quickCoach = fallbackCoachForItem(item, correct, reason, userAns);
   App.submittedAnswers.push(String(userAns || ''));

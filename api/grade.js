@@ -1,5 +1,6 @@
 const { requireAiAccess } = require('./_security');
 const { requestDeepSeekJson } = require('./_deepseek');
+const numberedAnswer = require('../lib/numbered-answer');
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -322,7 +323,15 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    const fallbackCorrect = lenientMatch(userAnswer, expected, aliases);
+    const numbered = basicMatch(userAnswer, expected, aliases) ? null : numberedAnswer(userAnswer, expected, aliases);
+    if (!coachOnly && numbered !== null) {
+      const reason = numbered ? 'Accepted an equivalent number format.' : 'The answer needs the same number as the answer key.';
+      const result = { correct: numbered, reason, source: 'local' };
+      if (coachEnabled) result.coach = numbered ? null : buildFallbackCoach(false, reason);
+      return res.status(200).json(result);
+    }
+
+    const fallbackCorrect = numbered ?? lenientMatch(userAnswer, expected, aliases);
     const noKeyReason = 'DeepSeek API key not set, using lenient match.';
 
     if (!process.env.DEEPSEEK_API_KEY) {

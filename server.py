@@ -4,6 +4,7 @@ import json
 import math
 import random
 import re
+import unicodedata
 import uuid
 import time
 import base64
@@ -152,6 +153,47 @@ def lenient_match(user: str, expected: str, aliases: List[str]) -> bool:
         if (max_len <= 8 and distance <= 1) or (max_len <= 18 and distance <= 2) or similarity >= 0.88:
             return True
     return False
+
+
+_ROMAN_ORDINALS = "I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX XXI XXII XXIII XXIV XXV XXVI XXVII XXVIII XXIX XXX XXXI XXXII XXXIII XXXIV XXXV XXXVI XXXVII XXXVIII XXXIX".split()
+
+
+def numbered_answer(user, expected, aliases):
+    """Resolve same-name numbered answers before typo tolerance or remote grading."""
+    def clean(value):
+        return re.sub(r"[^a-zA-Z0-9]+", " ", unicodedata.normalize("NFKC", str(value or ""))).strip()
+
+    def number(token, war):
+        if re.fullmatch(r"[1-9][0-9]?", token):
+            return int(token)
+        if war and token.lower() in ("one", "two"):
+            return 1 if token.lower() == "one" else 2
+        return _ROMAN_ORDINALS.index(token.upper()) + 1 if token.upper() in _ROMAN_ORDINALS else 0
+
+    guess = clean(user).lower()
+    targets = [expected, *aliases]
+    if not guess or any(clean(target).lower() == guess for target in targets):
+        return None
+    conflict = False
+    for target in targets:
+        raw_stem, separator, token = clean(target).rpartition(" ")
+        stem = raw_stem.lower()
+        war = stem == "world war"
+        if not separator or (not war and token not in _ROMAN_ORDINALS):
+            continue
+        intended = number(token, war)
+        if not intended:
+            continue
+        if guess == stem:
+            conflict = True
+        prefix = stem + " "
+        if guess.startswith(prefix):
+            given = number(guess[len(prefix):], war)
+            if given == intended:
+                return True
+            if given:
+                conflict = True
+    return False if conflict else None
 
 
 def parse_json_from_content(content: str) -> Dict[str, Any]:
@@ -566,7 +608,15 @@ def grade_with_deepseek(payload: Dict[str, Any]) -> Dict[str, Any]:
     supplied_correct = payload.get("correct") if isinstance(payload.get("correct"), bool) else None
     supplied_reason = str(payload.get("reason", payload.get("grade_reason", "")))
 
-    fallback_correct = lenient_match(user_answer, expected, aliases)
+    numbered = None if basic_match(user_answer, expected, aliases) else numbered_answer(user_answer, expected, aliases)
+    if not coach_only and numbered is not None:
+        reason = "Accepted an equivalent number format." if numbered else "The answer needs the same number as the answer key."
+        out = {"correct": numbered, "reason": reason, "source": "local"}
+        if coach_enabled:
+            out["coach"] = None if numbered else fallback_coach(payload, False, reason)
+        return out
+
+    fallback_correct = numbered if numbered is not None else lenient_match(user_answer, expected, aliases)
 
     if not DEEPSEEK_API_KEY:
         locked_correct = supplied_correct if (coach_only and supplied_correct is not None) else fallback_correct

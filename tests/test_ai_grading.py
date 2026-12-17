@@ -13,6 +13,21 @@ def completion(value):
 
 
 class GradingRecoveryTests(unittest.TestCase):
+    @patch.object(server, 'DEEPSEEK_API_KEY', 'fixture-only')
+    @patch.object(server, 'call_deepseek', return_value={"correct": True, "reason": "Spelling."})
+    def test_numbered_answer_decisions_do_not_use_provider(self, provider):
+        for expected, given, correct in [
+            ("World War Two", "World War II", True),
+            ("World War One", "World War 2", False),
+            ("Dom Pedro II", "Dom Pedro I", False),
+            ("Dom Pedro II", "Dom Pedro 2", True),
+            ("Louis XVI", "Louis XIV", False),
+        ]:
+            with self.subTest(expected=expected, given=given):
+                result = server.grade_with_deepseek({"expected": expected, "user_answer": given})
+                self.assertIs(result["correct"], correct)
+        provider.assert_not_called()
+
     @patch.object(server.time, 'sleep')
     @patch.object(server.requests, 'post')
     def test_transient_connection_failure_recovers(self, post, sleep):
