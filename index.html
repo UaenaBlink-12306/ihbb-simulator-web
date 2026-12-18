@@ -549,7 +549,7 @@
 
         <div class="library-toolbar-grid">
           <div class="inline-form">
-            <select id="lib-set-sel" style="min-width:260px"></select>
+            <select id="lib-set-sel" aria-label="Question set" style="min-width:260px"></select>
           </div>
           <div class="inline-actions">
             <div class="pill">Items: <span id="lib-count">0</span></div>
@@ -558,12 +558,13 @@
           </div>
           <div class="inline-form">
             <input id="lib-search" type="text" aria-label="Search questions and answers" placeholder="Search question/answer…" style="flex:1 1 auto">
-            <select id="lib-filter-cat" style="min-width:160px">
+            <select id="lib-filter-cat" aria-label="Filter by region" style="min-width:160px">
               <option value="">All regions</option>
             </select>
-            <select id="lib-filter-era" style="min-width:140px">
+            <select id="lib-filter-era" aria-label="Filter by era" style="min-width:140px">
               <option value="">All eras</option>
             </select>
+            <button id="lib-clear-filters" class="btn ghost" type="button" disabled>Clear filters</button>
             <button id="lib-practice-filtered" class="btn pri" type="button" aria-describedby="lib-practice-help" disabled>Practice matches</button>
           </div>
           <p id="lib-practice-help" class="muted" style="margin:0;">Starts a drill from these matches using your Setup session length.</p>

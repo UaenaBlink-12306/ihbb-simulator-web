@@ -6776,10 +6776,7 @@ document.addEventListener('click', e => {
   resetLibraryPage(); renderLibraryTable();
 }));
 // Keep Library region filter in sync with Setup filter and App.filters
-$('lib-filter-cat')?.addEventListener('change', (e) => {
-  resetLibraryPage();
-  renderLibraryTable();
-  const v = e.target.value || '';
+function syncLibraryRegionToSetup(v) {
   const fc = $('filter-cat'); if (fc) fc.value = v;
   App.filters.cat = v;
   App.filters.cats = v ? [v] : [];
@@ -6789,6 +6786,24 @@ $('lib-filter-cat')?.addEventListener('change', (e) => {
     const cats = set ? [...new Set(set.items.map(it => it.meta?.category || '').filter(Boolean))] : [];
     renderCategoryChips(cats);
   } catch { }
+}
+$('lib-filter-cat')?.addEventListener('change', (e) => {
+  syncLibraryRegionToSetup(e.target.value || '');
+  resetLibraryPage();
+  renderLibraryTable();
+});
+$('lib-clear-filters')?.addEventListener('click', () => {
+  const search = $('lib-search');
+  const region = $('lib-filter-cat');
+  const hadRegion = Boolean(region.value);
+  search.value = '';
+  region.value = '';
+  $('lib-filter-era').value = '';
+  $('lib-bowl-topic').value = '';
+  if (hadRegion) syncLibraryRegionToSetup('');
+  resetLibraryPage();
+  search.focus();
+  renderLibraryTable();
 });
 $('lib-filter-era')?.addEventListener('change', () => { resetLibraryPage(); renderLibraryTable(); });
 $('lib-page-prev')?.addEventListener('click', () => {
@@ -7065,6 +7080,11 @@ document.addEventListener('keydown', (e) => {
 function renderLibraryTable() {
   syncLibraryBowlControls();
   const packagedSets = !!$('lib-third-quarter-only')?.checked;
+  const clear = $('lib-clear-filters');
+  if (clear) clear.disabled = !(
+    $('lib-search')?.value || $('lib-filter-cat')?.value || $('lib-filter-era')?.value ||
+    (packagedSets && $('lib-bowl-topic')?.value)
+  );
   if ($('lib-bowl-sets')) $('lib-bowl-sets').hidden = !packagedSets;
   if ($('lib-question-results')) $('lib-question-results').hidden = packagedSets;
   if ($('lib-results-title')) $('lib-results-title').textContent = packagedSets ? 'Third-quarter topic sets' : 'Filtered question list';
