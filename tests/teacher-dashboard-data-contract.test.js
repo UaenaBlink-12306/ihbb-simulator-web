@@ -47,3 +47,29 @@ test('teacher analytics migration grants only enrolled-student reads', () => {
   assert.match(migration, /GRANT EXECUTE ON FUNCTION public\.is_current_user_student_teacher\(uuid\) TO authenticated;/i);
   assert.doesNotMatch(migration, /USING\s*\(\s*true\s*\)/i);
 });
+
+test('class follow-up keeps overdue work visible without treating a zero or late score as missing', () => {
+  const source = read('teacher.js');
+  const helper = source.slice(source.indexOf('function rankClassFollowUps'), source.indexOf('function normalizeTeacherAnalyticsClassRows'));
+  const rank = require('node:vm').runInNewContext(helper + '\nrankClassFollowUps', {
+    toTs: value => Date.parse(value) || 0,
+    formatCount: (n, name) => `${n} ${name}${n === 1 ? '' : 's'}`
+  });
+  const now = Date.parse('2026-12-19');
+  const rows = [95, 94, 93, 0, 45, 60, null, null, null].map((avgAssignmentScore, i) => ({
+    avgAssignmentScore, id: String(i), name: `Student ${i}`
+  }));
+  const roster = rows.filter(row => row.id !== '8').map(row => ({
+    student_id: row.id, joined_at: row.id === '7' ? '2026-12-18' : '2026-12-01'
+  }));
+  const work = [{ id: 'past', due_date: '2026-12-17' }, { id: 'future', due_date: '2026-12-20' }, { id: 'undated', due_date: null }];
+  const submissions = new Map(rows.slice(0, 6).map(row => [row.id, [{ assignment_id: 'past', correct: row.avgAssignmentScore, submitted_at: '2026-12-18' }]]));
+  const results = rank(rows, work, roster, submissions, now);
+  assert.deepEqual(Array.from(results, row => row.id), ['6', '3', '4']);
+  assert.equal(results[0].followUpReason, 'No verified submission for 1 past-due assignment');
+  assert.equal(results[1].followUpReason, 'Below 70% on submitted work');
+  assert.deepEqual(Array.from(rank([rows[6], rows[7]], work, roster, submissions, now), row => row.id), ['6']);
+  assert.equal(rank([rows[6]], work.slice(1), roster, submissions, now).length, 0);
+  assert.match(source, /followUpDataComplete\s*\? rankClassFollowUps/);
+  assert.match(source, /Number\.isInteger\(result\.count\) && result\.count === result\.data\?\.length/);
+});

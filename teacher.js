@@ -778,6 +778,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 ? (row.avgAssignmentScore >= 80 ? 'good' : (row.avgAssignmentScore < 65 ? 'bad' : ''))
                 : '';
             const detailBits = [
+                options.followUp && row.followUpReason,
                 row.submissionCount ? `${formatCount(row.submissionCount, 'submission')}` : 'No submissions yet',
                 Number.isFinite(row.completionRate) ? `${row.completionRate}% completion` : 'No assignment completion yet',
                 row.sessionCount ? `${formatCount(row.sessionCount, 'session')}` : 'No sessions yet',
@@ -795,7 +796,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     ${userAvatarHtml(row.avatarId || '', row.name || 'Unnamed')}
                     <div class="item-copy">
                         <span class="item-title">${esc(row.name || 'Unnamed')}</span>
-                        <span class="item-meta">${esc(detailBits.join(' • '))}</span>
+                        <span class="item-meta">${esc(detailBits.filter(Boolean).join(' • '))}</span>
                     </div>
                     <span class="item-score ${scoreClass}">${esc(score)}</span>
                     ${actionHtml}
@@ -1019,7 +1020,31 @@ document.addEventListener('DOMContentLoaded', async () => {
         showAlert(`Due date set to ${target.toLocaleString()}.`, 'success');
     }
 
-    function normalizeTeacherAnalyticsClassRows(classRows, rosterRows, assignmentRows, submissionRows, sessionRows, wrongRows, coachRows, profileRows) {
+    function rankClassFollowUps(rows, assignments, roster, submissionsByStudent, now) {
+        const joinedByStudent = new Map(roster.map(row => [String(row.student_id), toTs(row.joined_at)]));
+        const pastDue = assignments.filter(row => {
+            const due = toTs(row.due_date);
+            return due > 0 && due < now;
+        });
+        return rows.map(row => {
+            const joined = joinedByStudent.get(row.id);
+            const submittedIds = new Set((submissionsByStudent.get(row.id) || []).map(sub => String(sub.assignment_id)));
+            const overdue = joined ? pastDue.filter(assign =>
+                joined < toTs(assign.due_date) && !submittedIds.has(String(assign.id))
+            ).length : 0;
+            const lowScore = Number.isFinite(row.avgAssignmentScore) && row.avgAssignmentScore < 70;
+            const followUpReason = overdue
+                ? `No verified submission for ${formatCount(overdue, 'past-due assignment')}`
+                : lowScore ? 'Below 70% on submitted work' : '';
+            return { ...row, overdue, followUpReason };
+        }).filter(row => row.followUpReason).sort((a, b) =>
+            b.overdue - a.overdue
+            || (a.avgAssignmentScore ?? 101) - (b.avgAssignmentScore ?? 101)
+            || a.name.localeCompare(b.name)
+        ).slice(0, 3);
+    }
+
+    function normalizeTeacherAnalyticsClassRows(classRows, rosterRows, assignmentRows, submissionRows, sessionRows, wrongRows, coachRows, profileRows, followUpDataComplete) {
         const rosterByClass = groupBy(rosterRows, row => String(row.class_id || ''));
         const rosterByStudent = groupBy(rosterRows, row => String(row.student_id || ''));
         const assignmentsByClass = groupBy(assignmentRows, row => String(row.class_id || ''));
@@ -1112,32 +1137,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 ...sessionRowsForClass.map(row => toTs(row.ts || row.created_at)),
                 0
             );
-            const topStudents = studentRows.slice().sort((a, b) => {
-                const aScore = Number.isFinite(a.avgAssignmentScore) ? a.avgAssignmentScore : -1;
-                const bScore = Number.isFinite(b.avgAssignmentScore) ? b.avgAssignmentScore : -1;
-                if (aScore === -1 && bScore === -1) {
-                    if (b.engagementScore !== a.engagementScore) return b.engagementScore - a.engagementScore;
-                } else if (bScore !== aScore) {
-                    return bScore - aScore;
-                }
-                const aCompletion = Number.isFinite(a.completionRate) ? a.completionRate : -1;
-                const bCompletion = Number.isFinite(b.completionRate) ? b.completionRate : -1;
-                if (bCompletion !== aCompletion) return bCompletion - aCompletion;
-                if (b.engagementScore !== a.engagementScore) return b.engagementScore - a.engagementScore;
-                return a.name.localeCompare(b.name);
-            }).slice(0, 3);
-            const watchStudents = studentRows.slice().sort((a, b) => {
-                const aScore = Number.isFinite(a.avgAssignmentScore) ? a.avgAssignmentScore : 101;
-                const bScore = Number.isFinite(b.avgAssignmentScore) ? b.avgAssignmentScore : 101;
-                if (aScore !== bScore) return aScore - bScore;
-                const aCompletion = Number.isFinite(a.completionRate) ? a.completionRate : 101;
-                const bCompletion = Number.isFinite(b.completionRate) ? b.completionRate : 101;
-                if (aCompletion !== bCompletion) return aCompletion - bCompletion;
-                if (a.engagementScore !== b.engagementScore) return a.engagementScore - b.engagementScore;
-                return a.name.localeCompare(b.name);
-            }).filter((row) => row.avgAssignmentScore === null || row.avgAssignmentScore < 70 || row.engagementScore === 0 || row.completionRate === 0)
-                .filter((row) => !topStudents.some((top) => top.id === row.id))
-                .slice(0, 3);
+            const topStudents = studentRows.filter(row => Number.isFinite(row.avgAssignmentScore)).slice(0, 3);
+            const watchStudents = followUpDataComplete
+                ? rankClassFollowUps(studentRows, assignmentList, roster, submissionsForClassByStudent, Date.now())
+                : [];
 
             return {
                 id: classId,
@@ -1158,7 +1161,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 weakAreas,
                 students: studentRows,
                 topStudents,
-                watchStudents
+                watchStudents,
+                followUpDataComplete
             };
         }).sort((a, b) => {
             const aScore = Number.isFinite(a.avgAssignmentScore) ? a.avgAssignmentScore : -1;
@@ -2098,7 +2102,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (summaryListEl) summaryListEl.innerHTML = buildClassSummaryList(selected);
         if (weakAreaEl) weakAreaEl.innerHTML = buildClassWeakAreaHtml(selected.weakAreas);
         renderStudentList('analytics-top-students', selected.topStudents, 'No top students yet.', { clickable: true, classId: selected.id });
-        renderStudentList('analytics-watch-students', selected.watchStudents, 'No students need attention yet.', { clickable: true, classId: selected.id });
+        renderStudentList('analytics-watch-students', selected.watchStudents, selected.followUpDataComplete ? 'No past-due work or low scores to follow up on.' : 'Follow-up unavailable: class records could not be fully loaded.', { clickable: true, classId: selected.id, followUp: true });
         renderStudentList('analytics-class-roster', selected.students, 'No students are enrolled in this class yet.', { clickable: true, classId: selected.id });
         if (classList) {
             classList.innerHTML = classes.map((item) => {
@@ -2158,10 +2162,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const classIds = myClasses.map((row) => String(row.id || '')).filter(Boolean);
             const [rosterRes, assignmentRes] = await Promise.all([
                 classIds.length
-                    ? sb.from('class_students').select('class_id, student_id, joined_at').in('class_id', classIds).abortSignal(teacherDataAbortSignal())
+                    ? sb.from('class_students').select('class_id, student_id, joined_at', { count: 'exact' }).in('class_id', classIds).abortSignal(teacherDataAbortSignal())
                     : Promise.resolve({ data: [] }),
                 classIds.length
-                    ? sb.from('assignments').select('id, class_id, title, due_date, created_at').in('class_id', classIds).abortSignal(teacherDataAbortSignal())
+                    ? sb.from('assignments').select('id, class_id, title, due_date, created_at', { count: 'exact' }).in('class_id', classIds).abortSignal(teacherDataAbortSignal())
                     : Promise.resolve({ data: [] })
             ]);
             if (version !== teacherAnalyticsLoadVersion) return;
@@ -2174,8 +2178,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     ? sb.from('profiles').select('id, display_name, avatar_id').in('id', studentIds).abortSignal(teacherDataAbortSignal())
                     : Promise.resolve({ data: [] }),
                 assignmentIds.length
-                    ? sb.from('assignment_submissions').select('assignment_id, student_id, correct, total, submitted_at').in('assignment_id', assignmentIds).eq('verified', true).abortSignal(teacherDataAbortSignal())
-                    : Promise.resolve({ data: [] }),
+                    ? sb.from('assignment_submissions').select('assignment_id, student_id, correct, total, submitted_at', { count: 'exact' }).in('assignment_id', assignmentIds).eq('verified', true).abortSignal(teacherDataAbortSignal())
+                    : Promise.resolve({ data: [], count: 0 }),
                 studentIds.length
                     ? readTeacherSessionHistory(studentIds)
                     : Promise.resolve({ data: [] }),
@@ -2198,7 +2202,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 sessionRes.data || [],
                 wrongRes.data || [],
                 coachRes.data || [],
-                profileRes.data || []
+                profileRes.data || [],
+                [rosterRes, assignmentRes, submissionRes].every(result =>
+                    Number.isInteger(result.count) && result.count === result.data?.length
+                )
             );
             if (version !== teacherAnalyticsLoadVersion) return;
             teacherAnalyticsState.loading = false;
