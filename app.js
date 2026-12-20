@@ -7558,7 +7558,9 @@ async function submitAnswer(auto = false) {
     reason = e.code === 'AUTH_REQUIRED' ? 'Please sign in again for AI grading; used local answer matching.'
       : e.code === 'QUOTA_EXCEEDED' ? 'AI request limit reached; used local answer matching.'
       : 'AI grading unavailable after retrying; used local answer matching.';
-    correct = basicMatch(userAns, item.answer, item.aliases) || window.ihbbNumberedAnswer?.(userAns, item.answer, item.aliases || []) === true;
+    const exactYear = window.ihbbNumberedAnswer?.exactYear?.(userAns, item.answer, item.aliases || [], item.question);
+    correct = exactYear ?? (basicMatch(userAns, item.answer, item.aliases) || window.ihbbNumberedAnswer?.(userAns, item.answer, item.aliases || []) === true);
+    if (exactYear === false) reason += ' Use the exact full year from the answer key.';
   }
   const quickCoach = fallbackCoachForItem(item, correct, reason, userAns);
   App.submittedAnswers.push(String(userAns || ''));

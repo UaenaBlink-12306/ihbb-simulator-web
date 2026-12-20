@@ -158,6 +158,19 @@ def lenient_match(user: str, expected: str, aliases: List[str]) -> bool:
 _ROMAN_ORDINALS = "I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX XXI XXII XXIII XXIV XXV XXVI XXVII XXVIII XXIX XXX XXXI XXXII XXXIII XXXIV XXXV XXXVI XXXVII XXXVIII XXXIX".split()
 
 
+def exact_year_answer(user, expected, aliases, question=""):
+    key = re.fullmatch(r"""([1-9][0-9]{3})(?:\s*\(prompt on [“"']?[0-9]{1,3}[”"']?\))?""",
+                       str(expected or "").strip(), flags=re.I)
+    if not key or ("(" not in key[0] and not re.search(r"\b(?:year|date|when)\b", question[-175:], re.I)):
+        return None
+    guess = unicodedata.normalize("NFKC", str(user or "")).strip()
+    year = re.fullmatch(r"(?:in\s+)?([1-9][0-9]{3})[.!]?", guess, flags=re.I)
+    return bool((year and year[1] == key[1]) or (guess and any(
+        guess.lower() == unicodedata.normalize("NFKC", str(alias or "")).strip().lower()
+        for alias in aliases
+    )))
+
+
 def numbered_answer(user, expected, aliases):
     """Resolve same-name numbered answers before typo tolerance or remote grading."""
     def clean(value):
@@ -609,14 +622,19 @@ def grade_with_deepseek(payload: Dict[str, Any]) -> Dict[str, Any]:
     supplied_reason = str(payload.get("reason", payload.get("grade_reason", "")))
 
     numbered = None if basic_match(user_answer, expected, aliases) else numbered_answer(user_answer, expected, aliases)
-    if not coach_only and numbered is not None:
-        reason = "Accepted an equivalent number format." if numbered else "The answer needs the same number as the answer key."
-        out = {"correct": numbered, "reason": reason, "source": "local"}
+    exact_year = exact_year_answer(user_answer, expected, aliases, question)
+    decision = exact_year if exact_year is not None else numbered
+    if not coach_only and decision is not None:
+        if exact_year is not None:
+            reason = "Matched the year or an accepted answer." if decision else "Use the exact full year from the answer key."
+        else:
+            reason = "Accepted an equivalent number format." if decision else "The answer needs the same number as the answer key."
+        out = {"correct": decision, "reason": reason, "source": "local"}
         if coach_enabled:
-            out["coach"] = None if numbered else fallback_coach(payload, False, reason)
+            out["coach"] = None if decision else fallback_coach(payload, False, reason)
         return out
 
-    fallback_correct = numbered if numbered is not None else lenient_match(user_answer, expected, aliases)
+    fallback_correct = decision if decision is not None else lenient_match(user_answer, expected, aliases)
 
     if not DEEPSEEK_API_KEY:
         locked_correct = supplied_correct if (coach_only and supplied_correct is not None) else fallback_correct

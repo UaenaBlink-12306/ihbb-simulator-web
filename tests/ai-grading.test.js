@@ -208,7 +208,7 @@ test('numbered answers distinguish distinct people and wars before provider or f
   async function grade(expected, user_answer, extra) {
     let result;
     const res = { status(code) { assert.equal(code, 200); return this; }, json(value) { result = value; } };
-    await sandbox.module.exports({ method: 'POST', body: { expected, user_answer, ...extra } }, res);
+    await sandbox.module.exports({ method: 'POST', body: { question: "Name this year.", expected, user_answer, ...extra } }, res);
     return result;
   }
   for (const key of ['', 'synthetic']) {
@@ -222,6 +222,12 @@ test('numbered answers distinguish distinct people and wars before provider or f
         ['Dom Pedro I', 'Dom Pedro II', false], ['Dom Pedro II', 'Dom Pedro I', false],
         ['Dom Pedro II', 'Dom Pedro', false], ['Dom Pedro II', 'Dom Pedro 2', true],
         ['Louis XVI', 'Louis XIV', false], ['Louis XIV', 'Louis 14', true],
+        ['1918 (prompt on “18”)', '1918', true],
+        ['1918 (prompt on “18”)', '18', false],
+        ['1918 (prompt on “18”)', '1917', false],
+        ['1918', '1917', false],
+        ['1918', 'in １９１８.', true],
+        ['1918', '19 18', false],
       ]) assert.equal((await grade(expected, given, { strict })).correct, correct, expected + ' / ' + given);
     }
   }
@@ -230,6 +236,8 @@ test('numbered answers distinguish distinct people and wars before provider or f
   assert.equal((await grade('Dom Pedro I', 'Pedro IV of Portugal', { aliases: ['Pedro IV of Portugal'] })).correct, true);
   assert.equal((await grade('Dom Pedro II', 'Dom Pedro', { aliases: ['Dom Pedro'] })).correct, true);
   assert.equal((await grade('Dom Pedro II', 'Dom Pedro I', { aliases: ['Dom Pedro'] })).correct, false);
+  assert.equal((await grade('1918', 'November 1918', { aliases: ['November 1918'] })).correct, true);
+  assert.equal((await grade('1918', '1917', { coach_only: true, correct: true })).correct, true);
   assert.equal((await grade('Carthage', 'Carthge')).correct, true);
   assert.equal((await grade('Dom Pedro II', 'Dom Pedro I', { coach_only: true, correct: true })).correct, true);
 });
@@ -242,4 +250,12 @@ test('browser matcher uses the same numeral rules without a network request', ()
   assert.equal(window.ihbbNumberedAnswer('Henry V', 'Henry VIII'), false);
   assert.equal(window.ihbbNumberedAnswer('Apollo 11', 'Apollo 12'), null);
   assert.equal(window.ihbbNumberedAnswer('Carthge', 'Carthage'), null);
+  const year = window.ihbbNumberedAnswer.exactYear;
+  assert.equal(year('1918', '1918 (prompt on “18”)'), true);
+  assert.equal(year('18', '1918 (prompt on “18”)'), false);
+  assert.equal(year('1917', '1918', [], 'Name this year.'), false);
+  assert.equal(year('1918', '1917–1919', [], 'Name this date range.'), null);
+  assert.equal(year('1989', '1989', [], 'Name this album.'), null);
+  assert.equal(year('476', '476 CE'), null);
+  assert.equal(year('1789', '1789 (accept 1790 if justified)'), null);
 });

@@ -28,6 +28,17 @@ class GradingRecoveryTests(unittest.TestCase):
                 self.assertIs(result["correct"], correct)
         provider.assert_not_called()
 
+    @patch.object(server, 'DEEPSEEK_API_KEY', 'fixture-only')
+    @patch.object(server, 'call_deepseek')
+    def test_exact_year_ignores_prompt_text_without_granting_partial_credit(self, provider):
+        for guess, correct in [('1918', True), ('1917', False), ('18', False), ('in １９１８.', True), ('19 18', False)]:
+            result = server.grade_with_deepseek({"expected": '1918 (prompt on “18”)', "user_answer": guess})
+            self.assertEqual(result["correct"], correct, guess)
+            self.assertEqual(result["source"], "local")
+        provider.assert_not_called()
+        self.assertIsNone(server.exact_year_answer('1918', '1917–1919', []))
+        self.assertTrue(server.exact_year_answer('November 1918', '1918', ['November 1918'], 'Name this year.'))
+
     @patch.object(server.time, 'sleep')
     @patch.object(server.requests, 'post')
     def test_transient_connection_failure_recovers(self, post, sleep):
