@@ -7485,6 +7485,20 @@ function startTypingPhase(sec) {
   App._cdIv = iv;
 }
 
+// Keep Latin base letters when a keyboard cannot type the answer's accents.
+function basicLocalAnswerMatch(user, expected, aliases = []) {
+  const normalize = value => String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const foldLatin = value => String(value ?? '').normalize('NFD').replace(/([a-z])\p{M}+/giu, '$1');
+  const hasNonLatinLetter = value => /[^\P{L}\p{Script=Latin}]/u.test(value);
+  const userText = String(user ?? '');
+  return [expected, ...(aliases || [])].some(target => {
+    const targetText = String(target ?? '');
+    const latinPair = !hasNonLatinLetter(userText) && !hasNonLatinLetter(targetText);
+    const guess = normalize(latinPair ? foldLatin(userText) : userText);
+    return Boolean(guess) && guess === normalize(latinPair ? foldLatin(targetText) : targetText);
+  });
+}
+
 async function submitAnswer(auto = false) {
   if (App.submitBusy) return;
   if (App.phase !== 'typing') return;
@@ -7506,15 +7520,6 @@ async function submitAnswer(auto = false) {
   clearCoachCard();
   schedulePracticeViewportFit();
   const clientAttemptId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-  // Fallback matcher
-  const normalize = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const basicMatch = (u, gold, aliases) => {
-    const nu = normalize(u), ng = normalize(gold);
-    if (nu && nu === ng) return true;
-    for (const a of (aliases || [])) if (nu === normalize(a)) return true;
-    return false;
-  };
 
   const skipDeepSeekForNoAttempt = isExplicitNoAttemptAnswer(userAns, { allowBlank: true });
   const coachLoadingText = skipDeepSeekForNoAttempt
@@ -7559,7 +7564,7 @@ async function submitAnswer(auto = false) {
       : e.code === 'QUOTA_EXCEEDED' ? 'AI request limit reached; used local answer matching.'
       : 'AI grading unavailable after retrying; used local answer matching.';
     const exactYear = window.ihbbNumberedAnswer?.exactYear?.(userAns, item.answer, item.aliases || [], item.question);
-    correct = exactYear ?? (basicMatch(userAns, item.answer, item.aliases) || window.ihbbNumberedAnswer?.(userAns, item.answer, item.aliases || []) === true);
+    correct = exactYear ?? (basicLocalAnswerMatch(userAns, item.answer, item.aliases) || window.ihbbNumberedAnswer?.(userAns, item.answer, item.aliases || []) === true);
     if (exactYear === false) reason += ' Use the exact full year from the answer key.';
   }
   const quickCoach = fallbackCoachForItem(item, correct, reason, userAns);

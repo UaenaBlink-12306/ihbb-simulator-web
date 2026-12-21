@@ -259,3 +259,23 @@ test('browser matcher uses the same numeral rules without a network request', ()
   assert.equal(year('476', '476 CE'), null);
   assert.equal(year('1789', '1789 (accept 1790 if justified)'), null);
 });
+
+test('Practice Hub local grading compares Latin base letters without dropping them', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
+  const source = app.match(/function basicLocalAnswerMatch\([\s\S]*?\n\}/)[0];
+  const match = vm.runInNewContext(source + '\nbasicLocalAnswerMatch');
+  assert.equal(match('Parana River', 'Paraná River'), true);
+  assert.equal(match('PARANÁ RIVER', 'Parana River'), true);
+  assert.equal(match('Parana\u0301 River', 'Paraná River'), true);
+  assert.equal(match('Simon Bolivar', 'Simón Bolívar'), true);
+  assert.equal(match('Peron', 'Juan Domingo Perón', ['Perón']), true);
+  assert.equal(match('Paran River', 'Paraná River'), false);
+  assert.equal(match('Uruguay River', 'Paraná River'), false);
+  assert.equal(match('River', 'Paraná River'), false);
+  assert.equal(match('François II', 'François I'), false);
+  assert.equal(match('François', 'François I'), false);
+  assert.equal(match('Paris', 'París'), true);
+  assert.equal(match('北京', '南京'), false);
+  assert.equal(match('القاهرة', 'بيروت'), false);
+  assert.equal(match('?', 'Paraná River', ['']), false);
+});
