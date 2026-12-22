@@ -73,3 +73,117 @@ test('class follow-up keeps overdue work visible without treating a zero or late
   assert.match(source, /followUpDataComplete\s*\? rankClassFollowUps/);
   assert.match(source, /Number\.isInteger\(result\.count\) && result\.count === result\.data\?\.length/);
 });
+
+test('assignment filters separate upcoming deadlines from past deadlines on both dashboards', () => {
+  const vm = require('node:vm');
+  const now = new Date('2026-12-22T12:00:00Z');
+  const day = 86400000;
+  const fixture = [-1, 0, 3 * day, 3 * day + 1, 7 * day, 7 * day + 1, null, 'invalid'].map((offset, index) => ({
+    id: String(index), due_date: typeof offset === 'number' ? new Date(+now + offset).toISOString() : offset
+  }));
+  for (const role of ['student', 'teacher']) {
+    const source = read(role + '.js');
+    const html = read(role + '.html');
+    const countName = role + 'AssignmentFilterCounts';
+    const matchName = 'matches' + role[0].toUpperCase() + role.slice(1) + 'AssignmentFilter';
+    const filter = role + 'AssignmentFilter';
+    const past = role === 'student' ? 'overdue' : 'past';
+    const soon = role === 'student' ? 'urgent' : 'soon';
+    const chips = ['all', past, soon, 'no-date'].map(key => ({
+      dataset: { [filter]: key }, classList: { toggle() {} },
+      setAttribute(name, value) { this[name] = value; }
+    }));
+    const context = { Date, Intl, DAY_MS: day, ASSIGNMENT_REMINDER_WINDOW_MS: 3 * day,
+      [filter]: 'all', toTs: v => Date.parse(v) || 0, document: { getElementById: () => ({ querySelectorAll: () => chips }) } };
+    const part = (a,b) => source.slice(source.indexOf(a),source.indexOf(b));
+    const code = role === 'student'
+      ? part('function getAssignmentDueDate','function renderAssignmentReminders') + part('function studentAssignmentFilterCounts','function assignmentResultStorageKey')
+      : part('function teacherAssignmentDueInfo','function renderTeacherAssignmentOverview');
+    vm.createContext(context);
+    const f = vm.runInContext(code + '\n({count:' + countName + ', match:' + matchName + ', sync:sync' + role[0].toUpperCase() + role.slice(1) + 'AssignmentFilterChips})', context);
+    const counts = f.count(fixture, now);
+    assert.equal(counts.all, 8);
+    assert.equal(counts[past], 1);
+    assert.equal(counts[soon], role === 'student' ? 2 : 4);
+    assert.equal(counts['no-date'], 2);
+    for (const key of [past, soon, 'no-date']) {
+      context[filter] = key;
+      const rows = fixture.filter(row => f.match(row, now));
+      assert.equal(rows.length, counts[key]);
+      assert.equal(rows.some(row => row.id === '0'), key === past);
+      f.sync(fixture, now);
+      assert.equal(chips.find(chip => chip.dataset[filter] === key)['aria-pressed'], 'true');
+      assert.equal(chips.filter(chip => chip['aria-pressed'] === 'true').length, 1);
+      assert.match(html, new RegExp('data-' + role + '-assignment-filter="' + key + '"'));
+    }
+    if (role === 'student') {
+      context[filter] = 'later';
+      assert.equal(fixture.filter(row => f.match(row, now)).length, counts.later);
+      assert.match(source, /const todoList = safeList\.filter\(a => !safeSubMap\[a.id\]\)/);
+      assert.match(source, /syncStudentAssignmentFilterChips\(todoList, nowDate\)/);
+    }
+  }
+});
+
+test('assignment filter clicks render matching cards and leave completed student work intact', () => {
+  const vm = require('node:vm');
+  for (const role of ['student', 'teacher']) {
+    const source = read(role + '.js');
+    const student = role === 'student';
+    const prefix = role + '-assignment-filters';
+    const elements = new Map();
+    const mounted = id => {
+      if (!elements.has(id)) elements.set(id, { innerHTML: '', textContent: '', dataset: {},
+        classList: { add() {}, remove() {}, toggle() {} },
+        setAttribute(name, value) { this[name] = value; }, removeAttribute() {},
+        querySelectorAll: () => [],
+        addEventListener(name, cb) { this[name] = cb; }
+      });
+      return elements.get(id);
+    };
+    const today = Date.now();
+    const rows = [
+      { id: 'old', title: 'Past task', due_date: new Date(today - 86400000).toISOString() },
+      { id: 'soon', title: 'Upcoming task', due_date: new Date(today + 86400000).toISOString() },
+      { id: 'done', title: 'Completed task', due_date: new Date(today - 86400000).toISOString() },
+    ];
+    let todoSwitches = 0;
+    const context = {
+      document: {
+        getElementById: mounted,
+        querySelector: selector => selector.includes('data-sub="todo"') ? {click: () => todoSwitches++} : null,
+        querySelectorAll: () => [],
+      },
+      Date, Intl, DAY_MS: 86400000, ASSIGNMENT_REMINDER_WINDOW_DAYS: 3, ASSIGNMENT_REMINDER_WINDOW_MS: 3 * 86400000,
+      toTs: v => Date.parse(v) || 0, esc: String, setMetric() {}, emptyStateHtml: (k,h,c) => h + c,
+      latestStudentAssignments: rows, latestStudentSubmissions: {done: {correct: 0,total: 5}},
+      currentMemberships: [{}], uid: 'test-user', AssignmentProgress: {read: () => null}, readAssignmentRetrySummary: () => null,
+      latestAssignments: rows, [role + 'AssignmentFilter']: 'all',
+    };
+    const part = (a,b) => source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
+    const code = student
+      ? part('function getAssignmentDueDate','function assignmentResultStorageKey') +
+        part('function renderAssignments(list = latestStudentAssignments','// ========== START ASSIGNMENT') +
+        part("document.getElementById('student-assignment-filters')?.addEventListener",'function handleStudentAssignmentListClick')
+      : part('function teacherAssignmentDueInfo','function renderTeacherClassLaunchpad') +
+        part('function renderAssignments(list = latestAssignments','window.viewScores') +
+        part("document.getElementById('teacher-assignment-filters')?.addEventListener", "document.getElementById('teacher-class-launchpad')?.addEventListener");
+    vm.runInNewContext(code, context);
+    function clickFilter(key) {
+      mounted(prefix).click({ target: {closest: () => ({dataset: {[role + 'AssignmentFilter']:key}})} });
+    }
+    const list = mounted(student ? 'student-assignments-todo' : 'assignments-list');
+    clickFilter(student ? 'overdue' : 'past');
+    assert.match(list.innerHTML, /Past task/);
+    assert.doesNotMatch(list.innerHTML, /Upcoming task/);
+    if (student) {
+      assert.doesNotMatch(list.innerHTML, /Completed task/);
+      assert.match(mounted('student-assignments-completed').innerHTML, /Completed task/);
+      assert.match(mounted('student-assignments-completed').innerHTML, /0\/5/);
+    } else assert.match(list.innerHTML, /Completed task/); // teacher filter describes deadlines, not missing submissions
+    clickFilter(student ? 'urgent' : 'soon');
+    assert.match(list.innerHTML, /Upcoming task/);
+    assert.doesNotMatch(list.innerHTML, /Past task|Completed task/);
+    if (student) assert.equal(todoSwitches, 2);
+  }
+});

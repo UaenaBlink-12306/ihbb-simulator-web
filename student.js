@@ -3342,6 +3342,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const button = event.target.closest('[data-student-assignment-filter]');
         if (!button) return;
         studentAssignmentFilter = String(button.dataset.studentAssignmentFilter || 'all');
+        document.querySelector('.assign-sub-tab[data-sub="todo"]:not(.active)')?.click();
         renderAssignments(latestStudentAssignments, latestStudentSubmissions, { persist: false });
     });
 
@@ -3525,47 +3526,53 @@ document.addEventListener('DOMContentLoaded', async () => {
         `;
     }
 
-    function studentAssignmentFilterCounts(todoList) {
+    function studentAssignmentFilterCounts(todoList, nowDate = new Date()) {
         const rows = Array.isArray(todoList) ? todoList : [];
-        const nowDate = new Date();
         return rows.reduce((counts, assignment) => {
             const state = getAssignmentDueState(assignment, nowDate);
             counts.all += 1;
             if (state.level === 'none') counts['no-date'] += 1;
+            else if (state.level === 'overdue') counts.overdue += 1;
             else if (state.reminder) counts.urgent += 1;
             else counts.later += 1;
             return counts;
-        }, { all: 0, urgent: 0, later: 0, 'no-date': 0 });
+        }, { all: 0, overdue: 0, urgent: 0, later: 0, 'no-date': 0 });
     }
 
-    function syncStudentAssignmentFilterChips(todoList) {
+    function syncStudentAssignmentFilterChips(todoList, nowDate = new Date()) {
         const wrap = document.getElementById('student-assignment-filters');
         if (!wrap) return;
         const labels = {
             all: 'All',
+            overdue: 'Overdue',
             urgent: 'Due soon',
             later: 'Later',
             'no-date': 'No date'
         };
-        const counts = studentAssignmentFilterCounts(todoList);
+        const counts = studentAssignmentFilterCounts(todoList, nowDate);
         wrap.querySelectorAll('[data-student-assignment-filter]').forEach((button) => {
             const filter = String(button.dataset.studentAssignmentFilter || 'all');
             button.classList.toggle('active', filter === studentAssignmentFilter);
+            button.setAttribute('aria-pressed', String(filter === studentAssignmentFilter));
             button.textContent = `${labels[filter] || 'All'} ${counts[filter] || 0}`;
         });
     }
 
     function matchesStudentAssignmentFilter(assignment, nowDate = new Date()) {
         const state = getAssignmentDueState(assignment, nowDate);
-        if (studentAssignmentFilter === 'urgent') return !!state.reminder;
+        if (studentAssignmentFilter === 'overdue') return state.level === 'overdue';
+        if (studentAssignmentFilter === 'urgent') return state.reminder && state.level !== 'overdue';
         if (studentAssignmentFilter === 'later') return state.level !== 'none' && !state.reminder;
         if (studentAssignmentFilter === 'no-date') return state.level === 'none';
         return true;
     }
 
     function studentFilterEmptyCopy() {
+        if (studentAssignmentFilter === 'overdue') {
+            return ['Overdue', 'No overdue assignments', 'Pending work with a deadline that has passed will appear here.'];
+        }
         if (studentAssignmentFilter === 'urgent') {
-            return ['Due soon', 'No urgent assignments', 'Nothing is overdue or due in the next few days.'];
+            return ['Due soon', 'No assignments due soon', 'Nothing is due in the next 72 hours.'];
         }
         if (studentAssignmentFilter === 'later') {
             return ['Later', 'No later assignments', 'Assignments with future due dates will appear here.'];
@@ -3951,7 +3958,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         setMetric('student-hero-todo', todoList.length);
         setMetric('student-hero-done', doneList.length);
         renderAssignmentReminders(todoList);
-        syncStudentAssignmentFilterChips(todoList);
+        syncStudentAssignmentFilterChips(todoList, nowDate);
 
         const assignTab = document.querySelector('.dash-tab[data-tab="assignments"]');
         if (assignTab) {

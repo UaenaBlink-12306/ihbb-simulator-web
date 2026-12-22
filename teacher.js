@@ -878,56 +878,60 @@ document.addEventListener('DOMContentLoaded', async () => {
         return !!created && Date.now() - created <= 7 * DAY_MS;
     }
 
-    function teacherAssignmentFilterCounts(list) {
+    function teacherAssignmentFilterCounts(list, nowDate = new Date()) {
         const rows = Array.isArray(list) ? list : [];
-        const nowDate = new Date();
         return rows.reduce((counts, assignment) => {
             const info = teacherAssignmentDueInfo(assignment, nowDate);
             counts.all += 1;
             if (info.level === 'no-date') counts['no-date'] += 1;
-            if (info.level === 'soon' || info.level === 'past') counts.soon += 1;
+            if (info.level === 'past') counts.past += 1;
+            if (info.level === 'soon') counts.soon += 1;
             if (teacherAssignmentCreatedRecently(assignment)) counts.recent += 1;
             return counts;
-        }, { all: 0, soon: 0, 'no-date': 0, recent: 0 });
+        }, { all: 0, past: 0, soon: 0, 'no-date': 0, recent: 0 });
     }
 
-    function syncTeacherAssignmentFilterChips(list) {
+    function syncTeacherAssignmentFilterChips(list, nowDate = new Date()) {
         const wrap = document.getElementById('teacher-assignment-filters');
         if (!wrap) return;
         const labels = {
             all: 'All',
+            past: 'Past due',
             soon: 'Due soon',
             'no-date': 'No date',
             recent: 'Recent'
         };
-        const counts = teacherAssignmentFilterCounts(list);
+        const counts = teacherAssignmentFilterCounts(list, nowDate);
         wrap.querySelectorAll('[data-teacher-assignment-filter]').forEach((button) => {
             const filter = String(button.dataset.teacherAssignmentFilter || 'all');
             button.classList.toggle('active', filter === teacherAssignmentFilter);
+            button.setAttribute('aria-pressed', String(filter === teacherAssignmentFilter));
             button.textContent = `${labels[filter] || 'All'} ${counts[filter] || 0}`;
         });
     }
 
     function matchesTeacherAssignmentFilter(assignment, nowDate = new Date()) {
         const info = teacherAssignmentDueInfo(assignment, nowDate);
-        if (teacherAssignmentFilter === 'soon') return info.level === 'soon' || info.level === 'past';
+        if (teacherAssignmentFilter === 'past') return info.level === 'past';
+        if (teacherAssignmentFilter === 'soon') return info.level === 'soon';
         if (teacherAssignmentFilter === 'no-date') return info.level === 'no-date';
         if (teacherAssignmentFilter === 'recent') return teacherAssignmentCreatedRecently(assignment);
         return true;
     }
 
     function teacherAssignmentFilterEmptyCopy() {
+        if (teacherAssignmentFilter === 'past') return ['Past due', 'No past-due assignments', 'Assignments with deadlines that have passed will appear here.'];
         if (teacherAssignmentFilter === 'soon') return ['Due soon', 'No assignments due soon', 'Assignments due in the next week will appear here.'];
         if (teacherAssignmentFilter === 'no-date') return ['No date', 'Every assignment has a date', 'Assignments without a due date will appear here.'];
         if (teacherAssignmentFilter === 'recent') return ['Recent', 'No recent assignments', 'Assignments created in the last week will appear here.'];
         return ['Assignments', 'No assignments yet', 'Use the builder to create your first assignment and publish it to a class.'];
     }
 
-    function renderTeacherAssignmentOverview(list) {
+    function renderTeacherAssignmentOverview(list, nowDate = new Date()) {
         const overview = document.getElementById('teacher-assignment-overview');
         if (!overview) return;
         const rows = Array.isArray(list) ? list : [];
-        const counts = teacherAssignmentFilterCounts(rows);
+        const counts = teacherAssignmentFilterCounts(rows, nowDate);
         const title = rows.length ? `${rows.length} assignment${rows.length === 1 ? '' : 's'} on deck` : 'Create the first assignment';
         const copy = rows.length
             ? 'Use the filters below to check what needs attention before opening scores.'
@@ -939,6 +943,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 <p>${esc(copy)}</p>
             </div>
             <div class="simple-helper-stats">
+                <span><strong>${counts.past}</strong> past due</span>
                 <span><strong>${counts.soon}</strong> due soon</span>
                 <span><strong>${counts['no-date']}</strong> no date</span>
                 <span><strong>${counts.recent}</strong> recent</span>
@@ -3141,8 +3146,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const nowDate = new Date();
         const visibleRows = rows.filter((assignment) => matchesTeacherAssignmentFilter(assignment, nowDate));
         setMetric('teacher-hero-assignments', rows.length);
-        renderTeacherAssignmentOverview(rows);
-        syncTeacherAssignmentFilterChips(rows);
+        renderTeacherAssignmentOverview(rows, nowDate);
+        syncTeacherAssignmentFilterChips(rows, nowDate);
         if (!rows.length) {
             const [kicker, title, copy] = teacherAssignmentFilterEmptyCopy();
             el.innerHTML = emptyStateHtml(kicker, title, copy);

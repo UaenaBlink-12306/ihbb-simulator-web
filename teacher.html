@@ -213,13 +213,14 @@
                 <div class="simple-filter-panel" aria-label="Assignment filters">
                     <div>
                         <div class="empty-kicker">Show</div>
-                        <p class="muted" style="margin: 4px 0 0;">Narrow the list before checking scores or dates.</p>
+                        <p class="muted" style="margin: 4px 0 0;">Filter by deadline before checking scores. Due soon means the next seven days.</p>
                     </div>
                     <div id="teacher-assignment-filters" class="chips simple-filter-chips">
-                        <button class="chip active" type="button" data-teacher-assignment-filter="all">All</button>
-                        <button class="chip" type="button" data-teacher-assignment-filter="soon">Due soon</button>
-                        <button class="chip" type="button" data-teacher-assignment-filter="no-date">No date</button>
-                        <button class="chip" type="button" data-teacher-assignment-filter="recent">Recent</button>
+                        <button class="chip active" type="button" data-teacher-assignment-filter="all" aria-pressed="true">All</button>
+                        <button class="chip" type="button" data-teacher-assignment-filter="past" aria-pressed="false">Past due</button>
+                        <button class="chip" type="button" data-teacher-assignment-filter="soon" aria-pressed="false">Due soon</button>
+                        <button class="chip" type="button" data-teacher-assignment-filter="no-date" aria-pressed="false">No date</button>
+                        <button class="chip" type="button" data-teacher-assignment-filter="recent" aria-pressed="false">Recent</button>
                     </div>
                 </div>
                 <div class="dashboard-split dashboard-split-solo">
@@ -930,6 +931,21 @@
                     <div class="list-container">
                         <div class="whatsnew-groups">
                             <details class="whatsnew-group" open>
+                                <summary class="whatsnew-group-summary">
+                                    <span class="whatsnew-group-title">Version 5.16.6</span>
+                                    <span class="whatsnew-group-meta">December 22, 2026 • 1 update</span>
+                                </summary>
+                                <div class="whatsnew-group-list">
+                                    <div class="list-item">
+                                        <div>
+                                            <h3 style="margin:0 0 4px;">Filter past-due and upcoming assignments separately</h3>
+                                            <div class="pill">December 22, 2026</div>
+                                            <p class="muted" style="margin: 8px 0 0;">The assignment list now separates deadlines that have passed from those coming up soon. Each filter has its own count, so older work does not hide upcoming deadlines.</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </details>
+                            <details class="whatsnew-group">
                                 <summary class="whatsnew-group-summary">
                                     <span class="whatsnew-group-title">Version 5.16.5</span>
                                     <span class="whatsnew-group-meta">December 21, 2026 • 1 update</span>
