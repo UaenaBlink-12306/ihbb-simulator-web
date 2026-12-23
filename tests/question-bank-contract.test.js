@@ -197,3 +197,47 @@ test('last Setup drill uses scoped storage and validates before touching the act
   assert.match(log.pop(), /no available questions/);
   assert.equal(state.Library.activeSetId, 'current');
 });
+
+test('bulk review clearing requires explicit confirmation and preserves progress on cancel', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const handlers = {};
+  const calls = [];
+  let approved = false;
+  let records = [{ sid: 'one' }, { sid: 'two' }];
+  const notebook = { one: { box: 3 }, two: { box: 1 } };
+  const state = {
+    $: id => ({ addEventListener: (_, callback) => { handlers[id] = callback; } }),
+    getSRS: () => notebook, safeReadJson: () => records, KEY_SESS: 'scoped-history',
+    confirm: message => { calls.push(message); return approved; },
+    setSRS: value => { assert.equal(Object.keys(value).length, 0); calls.push('clear notebook'); },
+    syncWrongIdsClearAll: () => calls.push('sync clear'),
+    localStorage: { removeItem: key => calls.push('remove ' + key) },
+    renderWrongBank: () => calls.push('render notebook'),
+    updateSetupOverview: () => calls.push('setup'),
+    renderHistory: () => calls.push('render history'),
+    drawCharts: () => calls.push('charts'),
+    playFeedbackCue: () => {}, toast: message => calls.push(message)
+  };
+  for (const [id, next] of [
+    ['btn-clear-wrong', 'btn-review-misses'],
+    ['btn-clear-history', 'coach-refresh']
+  ]) {
+    require('node:vm').runInNewContext(source.slice(source.indexOf("$('" + id + "')?.addEventListener"), source.indexOf("$('" + next + "')?.addEventListener")), state);
+  }
+  handlers['btn-clear-wrong']();
+  assert.equal(calls.length, 1);
+  assert.match(calls.pop(), /2 tracked.*synced questions.*cannot be undone/);
+  handlers['btn-clear-history']();
+  assert.equal(calls.length, 1);
+  assert.match(calls.pop(), /2 saved sessions.*Synced history is not deleted/);
+  approved = true;
+  handlers['btn-clear-wrong']();
+  assert.deepEqual(calls.slice(1), ['clear notebook', 'sync clear', 'render notebook', 'setup', 'Mistake Notebook cleared']);
+  calls.length = 0;
+  handlers['btn-clear-history']();
+  assert.deepEqual(calls.slice(1), ['remove scoped-history', 'render history', 'charts', 'Local history cleared']);
+  calls.length = 0;
+  records = [];
+  handlers['btn-clear-history']();
+  assert.deepEqual(calls, ['No local history to clear']);
+});

@@ -6606,10 +6606,16 @@ $('btn-flag')?.addEventListener('click', () => { playFeedbackCue('tap', { sound:
 // Review actions
 $('btn-export-wrong')?.addEventListener('click', exportWrong);
 $('btn-clear-wrong')?.addEventListener('click', () => {
+  const count = Object.keys(getSRS() || {}).length;
+  const message = count
+    ? `Clear the entire Mistake Notebook (${count} tracked on this device), including synced questions and their review progress? This cannot be undone.`
+    : 'Clear the entire Mistake Notebook, including any synced questions? This cannot be undone.';
+  if (!confirm(message)) return;
   setSRS({});
   syncWrongIdsClearAll();
   playFeedbackCue('unmastered');
   renderWrongBank();
+  updateSetupOverview();
   toast('Mistake Notebook cleared');
 });
 $('btn-review-misses')?.addEventListener('click', retrySessionReviewMisses);
@@ -6619,7 +6625,17 @@ $('wrong-refresh')?.addEventListener('click', async () => {
   renderWrongBank();
 });
 $('wrong-search')?.addEventListener('input', renderWrongBank);
-$('btn-clear-history')?.addEventListener('click', () => { localStorage.removeItem(KEY_SESS); playFeedbackCue('unmastered'); renderHistory(); toast('History cleared'); });
+$('btn-clear-history')?.addEventListener('click', () => {
+  const history = safeReadJson(KEY_SESS, []);
+  const count = Array.isArray(history) ? history.length : 0;
+  if (!count) { toast('No local history to clear'); return; }
+  if (!confirm(`Clear ${count} saved ${count === 1 ? 'session' : 'sessions'} from this browser? Local replays and review details will be removed. Synced history is not deleted.`)) return;
+  localStorage.removeItem(KEY_SESS);
+  playFeedbackCue('unmastered');
+  renderHistory();
+  drawCharts();
+  toast('Local history cleared');
+});
 $('coach-refresh')?.addEventListener('click', async () => {
   playFeedbackCue('tap', { sound: false });
   flushCoachPending();
