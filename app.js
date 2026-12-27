@@ -6137,6 +6137,68 @@ function retrySessionReviewMisses() {
   startSession({ reviewItems: displayedSessionReview.items });
 }
 
+// Use the exact saved snapshots, not today's potentially edited question bank.
+function getHistoryDetails(record) {
+  const ids = Array.isArray(record?.items) ? record.items : [];
+  const meta = Array.isArray(record?.meta) ? record.meta : [];
+  const results = Array.isArray(record?.results) ? record.results : [];
+  const length = Math.max(ids.length, meta.length, results.length);
+  // Older mixed/self-marked runs may have only a compact list of typed answers.
+  // Display responses only if one was saved at every graded position.
+  const responsesAligned = length > 0 && results.length === length &&
+    Array.from({ length }, (_, index) => typeof meta[index]?.user_answer === 'string').every(Boolean);
+  const rows = Array.from({ length }, (_, index) => {
+    const row = meta[index] || {};
+    return {
+      number: index + 1,
+      question: typeof row.question_text === 'string' ? row.question_text.trim() : '',
+      answer: typeof row.expected_answer === 'string' ? row.expected_answer.trim() : '',
+      response: responsesAligned ? row.user_answer : null,
+      verdict: results[index] === true ? 'Correct' : results[index] === false ? 'Missed' : 'No saved result'
+    };
+  });
+  return { rows, total: Math.max(length, Number.isSafeInteger(record?.total) ? record.total : 0), responsesAligned };
+}
+
+function openHistoryDetails(record, scope) {
+  if (scope !== KEY_SESS || !record) return;
+  if (isAssignmentReview(record)) { toast('Review assigned questions from the student dashboard.'); return; }
+  const { rows, total, responsesAligned } = getHistoryDetails(record);
+  const dialog = $('history-details-dialog');
+  const list = $('history-details-list');
+  const message = $('history-details-status');
+  const prev = $('history-details-prev');
+  const next = $('history-details-next');
+  const close = $('history-details-close');
+  const pageSize = 20;
+  let page = 0;
+  const render = () => {
+    if (scope !== KEY_SESS || isAssignmentReview(record)) { dialog.close(); return; }
+    const first = page * pageSize;
+    const shown = rows.slice(first, first + pageSize);
+    const saved = rows.filter(row => row.question && row.answer).length;
+    message.textContent = `${fmtDate(record.ts)} • ${saved} of ${total} questions have saved clues and answers.` +
+      (shown.length ? ` Showing ${first + 1}–${first + shown.length}.` : '') +
+      (responsesAligned ? '' : ' Typed responses are not fully recorded for this session.');
+    list.innerHTML = shown.map(row => `
+      <article class="list-item" style="display:block;overflow-wrap:anywhere">
+        <h3 style="margin:0 0 8px">Question ${row.number} · ${row.verdict}</h3>
+        <p>${escHtml(row.question || 'Question text was not saved.')}</p>
+        <p><strong>Saved answer:</strong> ${escHtml(row.answer || 'Answer was not saved.')}</p>
+        ${row.response !== null ? `<p><strong>Your answer:</strong> ${escHtml(row.response.trim() || '(blank)')}</p>` : ''}
+      </article>`).join('') || '<p class="muted">No individual question details were saved for this session.</p>';
+    prev.disabled = page === 0;
+    next.disabled = first + pageSize >= rows.length;
+    dialog.scrollTop = 0;
+  };
+  prev.onclick = () => { if (page > 0) { page--; render(); } };
+  next.onclick = () => { if ((page + 1) * pageSize < rows.length) { page++; render(); } };
+  close.onclick = () => dialog.close();
+  dialog.onclose = () => { list.innerHTML = ''; message.textContent = ''; prev.onclick = next.onclick = null; };
+  render();
+  if (!dialog.open) dialog.showModal();
+}
+
 function renderHistory() {
   const history = safeReadJson(KEY_SESS, []);
   const arr = Array.isArray(history) ? history : [];
@@ -6159,7 +6221,7 @@ function renderHistory() {
   for (const [position, s] of arr.entries()) {
     if (!s) continue;
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${fmtDate(s.ts)}</td><td>${s.total}</td><td>${s.correct}</td><td>${s.acc}%</td><td>${prettyDur(s.dur)}</td><td><button class='btn ghost' data-replay='${position}'>Repeat</button></td>`;
+    tr.innerHTML = `<td>${fmtDate(s.ts)}</td><td>${s.total}</td><td>${s.correct}</td><td>${s.acc}%</td><td>${prettyDur(s.dur)}</td><td><div class="inline-actions"><button class='btn ghost' data-history-details='${position}'>Review questions</button><button class='btn ghost' data-replay='${position}'>Repeat</button></div></td>`;
     tb.appendChild(tr);
     mobileCards.push(mobileRecordCard({
       eyebrow: fmtDate(s.ts),
@@ -6171,12 +6233,15 @@ function renderHistory() {
       details: [
         `Finished on ${escHtml(fmtDate(s.ts))}.`
       ],
-      actionHtml: `<button class="btn ghost" data-replay="${position}">Repeat</button>`
+      actionHtml: `<button class="btn ghost" data-history-details="${position}">Review questions</button><button class="btn ghost" data-replay="${position}">Repeat</button>`
     }));
   }
   const bindRepeatButtons = (root) => {
     root?.querySelectorAll('button[data-replay]').forEach(button => {
       button.onclick = () => repeatSession(arr[Number(button.dataset.replay)], scope);
+    });
+    root?.querySelectorAll('button[data-history-details]').forEach(button => {
+      button.onclick = () => openHistoryDetails(arr[Number(button.dataset.historyDetails)], scope);
     });
   };
   bindRepeatButtons(tb);

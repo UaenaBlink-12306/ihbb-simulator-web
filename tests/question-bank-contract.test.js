@@ -241,3 +241,78 @@ test('bulk review clearing requires explicit confirmation and preserves progress
   handlers['btn-clear-history']();
   assert.deepEqual(calls, ['No local history to clear']);
 });
+
+test('past practice review shows original snapshots, pages results, and keeps assignment answers out', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const els = Object.fromEntries(['dialog','list','status','prev','next','close'].map(name => {
+    assert.match(html, new RegExp('id="history-details-' + name + '"'));
+    return ['history-details-' + name, {}];
+  }));
+  const dialog = els['history-details-dialog'];
+  dialog.showModal = function () { this.open = true; };
+  dialog.close = function () { this.open = false; this.onclose?.(); };
+  const list = els['history-details-list'];
+  const status = els['history-details-status'];
+  const next = els['history-details-next'];
+  const prev = els['history-details-prev'];
+  const notes = [];
+  const state = {
+    $: id => els[id], KEY_SESS: 'account-one', fmtDate: () => 'December 27',
+    ASSIGNMENT_ID: '', ActiveAssignmentLaunch: null, AssignmentSessionActive: false,
+    toast: msg => notes.push(msg)
+  };
+  const vm = require('node:vm');
+  const esc = source.slice(source.indexOf('function escHtml('), source.indexOf('function isAcceptedDespiteTypo('));
+  const guard = source.slice(source.indexOf('function isAssignmentReview('), source.indexOf('function getSessionReviewRetry('));
+  const body = source.slice(source.indexOf('function getHistoryDetails('), source.indexOf('function renderHistory('));
+  vm.runInNewContext(esc + guard + body, state);
+  const record = {total: 22, items: Array.from({length: 22}, (_, i) => 'q'+i),
+    results: Array.from({length: 22}, (_, i) => i !== 0),
+    meta: Array.from({length: 22}, (_, i) => ({
+      activity_type: 'practice', question_text: 'Original clue ' + (i+1),
+      expected_answer: '<saved> ' + (i+1), user_answer: i === 0 ? '<script>bad</script>' : ''
+    }))};
+  state.openHistoryDetails(record, 'account-one');
+  assert.equal(dialog.open, true);
+  assert.match(status.textContent, /22 of 22.*Showing 1–20/);
+  assert.match(list.innerHTML, /Question 1 · Missed/);
+  assert.match(list.innerHTML, /Original clue 1<\/p>/);
+  assert.match(list.innerHTML, /&lt;saved&gt; 1/);
+  assert.match(list.innerHTML, /&lt;script&gt;bad&lt;\/script&gt;/);
+  assert.doesNotMatch(list.innerHTML, /<script>|Original clue 21<\/p>/);
+  assert.equal(prev.disabled, true);
+  next.onclick();
+  assert.match(status.textContent, /Showing 21–22/);
+  assert.match(list.innerHTML, /Question 21 · Correct/);
+  assert.equal(next.disabled, true);
+  prev.onclick();
+  assert.match(status.textContent, /Showing 1–20/);
+  els['history-details-close'].onclick();
+  assert.equal(dialog.open, false);
+  assert.equal(list.innerHTML, '');
+  // Partial legacy responses cannot safely be attributed to specific questions.
+  delete record.meta[20].user_answer;
+  delete record.meta[20].expected_answer;
+  state.openHistoryDetails(record, 'account-one');
+  assert.match(status.textContent, /21 of 22.*not fully recorded/);
+  assert.doesNotMatch(list.innerHTML, /Your answer:/);
+  next.onclick();
+  assert.match(list.innerHTML, /Answer was not saved/);
+  dialog.close();
+  state.openHistoryDetails(record, 'account-two');
+  assert.equal(dialog.open, false);
+  record.meta[1].activity_type = 'homework';
+  state.openHistoryDetails(record, 'account-one');
+  assert.equal(dialog.open, false);
+  assert.match(notes.pop(), /student dashboard/);
+  record.meta[1].activity_type = 'practice';
+  state.AssignmentSessionActive = true;
+  state.openHistoryDetails(record, 'account-one');
+  assert.equal(dialog.open, false);
+  state.AssignmentSessionActive = false;
+  state.openHistoryDetails({total: 2}, 'account-one');
+  assert.match(status.textContent, /0 of 2/);
+  assert.match(list.innerHTML, /No individual question details/);
+  assert.equal(next.disabled, true);
+});
