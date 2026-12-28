@@ -6289,26 +6289,57 @@ function wrongRecords() {
   return Object.entries(s).map(([id, rec]) => ({ id, rec, item: map.get(id) || null }));
 }
 
+function filterWrongBankRows(records, query, itemsById) {
+  const normalize = value => String(value || '').normalize('NFKC').toLowerCase().trim();
+  const needle = normalize(query);
+  return records.flatMap(({ id, rec, item }) => {
+    const base = itemsById.get(id) || item;
+    const answer = String(base?.answer || rec?.answer || '');
+    const question = String(base?.question || rec?.q || '');
+    const aliases = [...new Set([
+      ...(Array.isArray(base?.aliases) ? base.aliases : []),
+      ...(Array.isArray(rec?.aliases) ? rec.aliases : [])
+    ].map(value => String(value || '').trim()).filter(Boolean))];
+    if (needle && ![answer, question, ...aliases].some(value => normalize(value).includes(needle))) return [];
+    return [{ id, rec, answer, question, aliases }];
+  });
+}
+
 function renderWrongBank() {
   const recs = wrongRecords();
   const wc = $('wrong-count'); if (wc) wc.textContent = String(recs.length);
   const due = srsDueList().length; const dt = $('due-today'); if (dt) dt.textContent = String(due);
   // Keep the Setup picker's Mistake Notebook option (and its live count) current.
   refreshMistakeNotebookOptions({ total: recs.length, due });
-  const q = (($('wrong-search') && $('wrong-search').value) || '').toLowerCase();
+  const input = $('wrong-search');
+  const q = String(input?.value || '').trim();
+  const rows = filterWrongBankRows(recs, q, recs.length ? libraryItemsById() : new Map());
+  const status = $('wrong-search-status');
+  const clear = $('wrong-search-clear');
+  if (clear) clear.disabled = !input?.value;
+  const emptyTitle = recs.length ? 'No matching mistakes' : 'Mistake Notebook is empty';
+  const emptyCopy = recs.length ? 'Try another clue or answer, or clear your search.' : 'Miss a question in practice and it will show up here for spaced repetition.';
+  if (status) status.textContent = recs.length ? `Showing ${rows.length} of ${recs.length} tracked mistakes.` : 'No tracked mistakes yet.';
   const tb = document.querySelector('#tbl-wrong tbody'); if (!tb) return; tb.innerHTML = '';
   const mobileCards = [];
-  for (const { id, rec, item } of recs) {
-    const ans = (item?.answer) || rec.answer || '';
-    if (q && !ans.toLowerCase().includes(q)) continue;
+  for (const { id, rec, answer: ans, question, aliases } of rows) {
     const dueTxt = rec.dueAt ? new Date(rec.dueAt).toLocaleDateString() : '—';
-    const aliases = (rec.aliases?.length ? rec.aliases : (item?.aliases || []));
     const tr = document.createElement('tr');
-    const values = [ans, rec.box || 1, dueTxt, (aliases || []).slice(0, 3).join(', ')];
+    const values = [ans, rec.box || 1, dueTxt, aliases.join(', ')];
     values.forEach((value, index) => {
       const td = document.createElement('td');
       if (index === 1) td.className = 'stat';
       td.textContent = String(value);
+      if (index === 0 && question) {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = 'Question clue';
+        const clue = document.createElement('p');
+        clue.textContent = question;
+        clue.style.overflowWrap = 'anywhere';
+        details.append(summary, clue);
+        td.appendChild(details);
+      }
       tr.appendChild(td);
     });
     const action = document.createElement('td');
@@ -6327,9 +6358,9 @@ function renderWrongBank() {
         ['Due', dueTxt]
       ],
       details: [
-        (aliases || []).length ? `Aliases: ${escHtml((aliases || []).slice(0, 3).join(', '))}` : 'Aliases: —'
+        aliases.length ? `Aliases: ${escHtml(aliases.join(', '))}` : 'Aliases: —'
       ],
-      actionHtml: `<button class="btn ghost" data-del="${escHtml(String(id))}">Delete</button>`
+      actionHtml: `${question ? `<details style="flex:1 1 100%;overflow-wrap:anywhere"><summary>Question clue</summary><p>${escHtml(question)}</p></details>` : ''}<button class="btn ghost" data-del="${escHtml(String(id))}">Delete</button>`
     }));
   }
   const bindDeleteButtons = (root) => {
@@ -6344,8 +6375,16 @@ function renderWrongBank() {
       updateSetupOverview();
     });
   };
+  if (!rows.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 5;
+    td.textContent = `${emptyTitle}. ${emptyCopy}`;
+    tr.appendChild(td);
+    tb.appendChild(tr);
+  }
   bindDeleteButtons(tb);
-  renderMobileRecordList('wrong-mobile-list', mobileCards, 'Mistake Notebook is empty', 'Miss a question in practice and it will show up here for spaced repetition.');
+  renderMobileRecordList('wrong-mobile-list', mobileCards, emptyTitle, emptyCopy);
   bindDeleteButtons($('wrong-mobile-list'));
   renderCoachChatChrome();
 }
@@ -6690,6 +6729,13 @@ $('wrong-refresh')?.addEventListener('click', async () => {
   renderWrongBank();
 });
 $('wrong-search')?.addEventListener('input', renderWrongBank);
+$('wrong-search-clear')?.addEventListener('click', () => {
+  const input = $('wrong-search');
+  if (!input) return;
+  input.value = '';
+  renderWrongBank();
+  input.focus();
+});
 $('btn-clear-history')?.addEventListener('click', () => {
   const history = safeReadJson(KEY_SESS, []);
   const count = Array.isArray(history) ? history.length : 0;

@@ -316,3 +316,63 @@ test('past practice review shows original snapshots, pages results, and keeps as
   assert.match(list.innerHTML, /No individual question details/);
   assert.equal(next.disabled, true);
 });
+
+test('mistake notebook search matches saved clue, canonical answer and all aliases', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const script = source.slice(source.indexOf('function filterWrongBankRows('), source.indexOf('function reviewMissedNow('));
+  const vm = require('node:vm');
+  const library = new Map([['one', { question: 'Crossed the Alps with elephants', answer: 'Hannibal', aliases: ['Hannibal Barca', 'Barca'] }]]);
+  const records = [
+    {id: 'one', rec: {answer: '', q: '', aliases: ['Hannibal the Carthaginian'], box: 2}, item:null},
+    {id: 'two', rec: {answer: 'Carthage', q: 'Founded by Dido', aliases: ['Qart Hadasht'], box:1}, item:null}
+  ];
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.style = {}; this.dataset = {}; this.textContent = ''; }
+    appendChild(node) { this.children.push(node); }
+    append(...nodes) { nodes.forEach(node => this.appendChild(node)); }
+    set innerHTML(value) { this.html = value; this.children = []; }
+    get innerHTML() { return this.html; }
+    querySelectorAll() { return []; }
+  }
+  const ids = ['wrong-search','wrong-search-clear','wrong-search-status','wrong-count','due-today','wrong-mobile-list'];
+  const elements = Object.fromEntries(ids.map(id => [id, new Element('div')]));
+  const input = elements['wrong-search'];
+  const table = new Element('tbody');
+  let current = records;
+  let mobile;
+  const state = {
+    $: id => elements[id], wrongRecords: () => current, srsDueList: () => ['two'],
+    libraryItemsById: () => library, refreshMistakeNotebookOptions: () => {},
+    document: { createElement: tag => new Element(tag), querySelector: () => table },
+    mobileRecordCard: data => data, renderMobileRecordList: (...args) => { mobile = args; },
+    renderCoachChatChrome: () => {}, escHtml: value => String(value).replace(/</g,'&lt;')
+  };
+  vm.runInNewContext(script, state);
+  for (const [query, expected] of [
+    ['  ALPS  ', 'one'], ['HANNIBAL','one'], ['the carthaginian','one'], ['qart hadasht','two'], ['Dido','two'], ['ＢＡＲＣＡ','one']
+  ]) {
+    input.value = query;
+    state.renderWrongBank();
+    assert.equal(table.children.length, 1);
+    assert.match(elements['wrong-search-status'].textContent, /Showing 1 of 2/);
+    assert.equal(elements['wrong-count'].textContent, '2');
+    assert.equal(elements['due-today'].textContent, '1');
+    assert.equal(elements['wrong-search-clear'].disabled, false);
+    assert.match(mobile[1][0].actionHtml, new RegExp('data-del="' + expected + '"'));
+    assert.match(mobile[1][0].actionHtml, /Question clue/);
+    assert.equal(table.children[0].children[0].children[0].tag, 'details');
+  }
+  input.value = 'nonexistent';
+  state.renderWrongBank();
+  assert.match(elements['wrong-search-status'].textContent, /Showing 0 of 2/);
+  assert.match(table.children[0].children[0].textContent, /No matching mistakes.*clear your search/);
+  assert.equal(mobile[2], 'No matching mistakes');
+  input.value = '';
+  state.renderWrongBank();
+  assert.equal(table.children.length, 2);
+  assert.equal(elements['wrong-search-clear'].disabled, true);
+  current = [];
+  state.renderWrongBank();
+  assert.match(table.children[0].children[0].textContent, /Mistake Notebook is empty/);
+  assert.equal(mobile[2], 'Mistake Notebook is empty');
+});

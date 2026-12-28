@@ -505,11 +505,13 @@
             <a href="student.html?tab=coach" class="btn pri">Open Mistake Notebook</a>
           </div>
           <div class="inline-form review-toolbar">
-            <input id="wrong-search" type="text" placeholder="Search in Mistake Notebook…" style="flex:1 1 auto">
+            <input id="wrong-search" type="search" aria-label="Search mistake notebook by clue, answer or alias" placeholder="Search clue, answer or alias…" style="flex:1 1 auto;min-width:0">
+            <button id="wrong-search-clear" class="btn ghost" type="button" disabled>Clear search</button>
             <button id="wrong-refresh" class="btn ghost">Refresh</button>
           </div>
+          <p id="wrong-search-status" class="muted" role="status"></p>
           <div class="table-frame">
-            <table id="tbl-wrong">
+            <table id="tbl-wrong" aria-describedby="wrong-search-status">
               <thead>
                 <tr>
                   <th>Answer</th>
