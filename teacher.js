@@ -83,6 +83,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     let allQuestions = [];
     let selectedQuestions = [];
     let latestAssignments = [];
+    let assignmentListVersion = 0;
+    let submissionCountsVersion = 0;
+    let assignmentSubmissionLabels = new Map();
+    let assignmentListReady = false;
     let teacherAssignmentFilter = 'all';
     let myQuestionSets = [];
     let ownedQuestionSets = [];
@@ -2317,6 +2321,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Tab switching
     wireDashboardNavigation();
 
+    document.getElementById('refresh-assignment-submissions')?.addEventListener('click', () => void refreshAssignmentSubmissionCounts());
     document.getElementById('teacher-assignment-filters')?.addEventListener('click', (event) => {
         const button = event.target.closest('[data-teacher-assignment-filter]');
         if (!button) return;
@@ -3116,17 +3121,98 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // ========== ASSIGNMENTS ==========
+    function summarizeAssignmentSubmissions(assignments, rosterResult, submissionResult) {
+        // A truncated or failed read must never be presented as zero submissions.
+        if (![rosterResult, submissionResult].every(result =>
+            !result?.error && Array.isArray(result?.data) &&
+            Number.isInteger(result.count) && result.count === result.data.length
+        )) return new Map();
+
+        const rosterByClass = new Map();
+        for (const row of rosterResult.data) {
+            if (!row.class_id || !row.student_id) return new Map();
+            if (!rosterByClass.has(row.class_id)) rosterByClass.set(row.class_id, new Set());
+            rosterByClass.get(row.class_id).add(row.student_id);
+        }
+        const submittersByAssignment = new Map();
+        for (const row of submissionResult.data) {
+            if (!row.assignment_id || !row.student_id) return new Map();
+            if (!submittersByAssignment.has(row.assignment_id)) submittersByAssignment.set(row.assignment_id, new Set());
+            submittersByAssignment.get(row.assignment_id).add(row.student_id);
+        }
+        const labels = new Map();
+        for (const assignment of assignments) {
+            if (!assignment.id || !assignment.class_id) continue;
+            const roster = rosterByClass.get(assignment.class_id) || new Set();
+            const submitters = submittersByAssignment.get(assignment.id) || new Set();
+            const submitted = Array.from(roster).filter(id => submitters.has(id)).length;
+            labels.set(assignment.id, roster.size ? `${submitted}/${roster.size} submitted` : 'No students enrolled');
+        }
+        return labels;
+    }
+
+    function updateAssignmentSubmissionLabels() {
+        document.getElementById('assignments-list')?.querySelectorAll('[data-assignment-submission-count]').forEach(el => {
+            el.textContent = assignmentSubmissionLabels.get(el.dataset.assignmentSubmissionCount) || 'Submission count unavailable';
+        });
+    }
+
+    async function refreshAssignmentSubmissionCounts() {
+        if (!assignmentListReady) return;
+        const version = ++submissionCountsVersion;
+        const assignments = latestAssignments;
+        const button = document.getElementById('refresh-assignment-submissions');
+        assignmentSubmissionLabels = new Map(assignments.map(row => [row.id, 'Checking submissions…']));
+        if (button) button.disabled = true;
+        updateAssignmentSubmissionLabels();
+        try {
+            const classIds = [...new Set(assignments.map(row => row.class_id).filter(Boolean))];
+            const assignmentIds = [...new Set(assignments.map(row => row.id).filter(Boolean))];
+            // Batched, minimal-column reads, not individual score sheets.
+            const [rosterResult, submissionResult] = await Promise.all([
+                classIds.length
+                    ? sb.from('class_students').select('class_id, student_id', { count: 'exact' }).in('class_id', classIds).abortSignal(teacherDataAbortSignal())
+                    : Promise.resolve({ data: [], count: 0 }),
+                assignmentIds.length
+                    ? sb.from('assignment_submissions').select('assignment_id, student_id', { count: 'exact' }).in('assignment_id', assignmentIds).eq('verified', true).abortSignal(teacherDataAbortSignal())
+                    : Promise.resolve({ data: [], count: 0 })
+            ]);
+            if (version !== submissionCountsVersion || assignments !== latestAssignments) return;
+            assignmentSubmissionLabels = summarizeAssignmentSubmissions(assignments, rosterResult, submissionResult);
+        } catch (error) {
+            if (version !== submissionCountsVersion || assignments !== latestAssignments) return;
+            assignmentSubmissionLabels = new Map();
+            console.warn('[Assignment submission counts] unavailable', error);
+        } finally {
+            if (version === submissionCountsVersion && assignments === latestAssignments) {
+                updateAssignmentSubmissionLabels();
+                if (button) button.disabled = !assignments.length;
+            }
+        }
+    }
+
     async function loadAssignments() {
+        const version = ++assignmentListVersion;
+        ++submissionCountsVersion;
+        assignmentListReady = false;
+        assignmentSubmissionLabels = new Map();
+        const refreshButton = document.getElementById('refresh-assignment-submissions');
+        if (refreshButton) refreshButton.disabled = true;
         const listEl = document.getElementById('assignments-list');
         if (listEl) listEl.innerHTML = '<p class="muted">Loading assignments...</p>';
         try {
             const { data, error } = await sb.from('assignments').select('*, classes(name, code)').eq('teacher_id', uid).order('created_at', { ascending: false }).abortSignal(teacherDataAbortSignal());
             if (error) throw error;
+            if (version !== assignmentListVersion) return;
             latestAssignments = data || [];
+            assignmentListReady = true;
+            assignmentSubmissionLabels = new Map(latestAssignments.map(row => [row.id, 'Checking submissions…']));
             renderAssignments(latestAssignments);
+            void refreshAssignmentSubmissionCounts();
             renderTeacherClassLaunchpad();
             void loadTeacherAnalytics();
         } catch (error) {
+            if (version !== assignmentListVersion) return;
             console.warn('[Teacher Assignments] unavailable', error);
             if (listEl) listEl.innerHTML = dataLoadErrorHtml('Assignments are unavailable', error, 'assignments');
             showAlert(`Assignments could not be loaded: ${error?.message || error}`, 'error');
@@ -3166,6 +3252,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 <div class="item-copy">
                     <span class="item-title">${esc(a.title)}</span>
                     <span class="item-meta">${esc(cls)} · ${esc(dueInfo.detail)}</span>
+                    <span class="item-meta" data-assignment-submission-count="${esc(a.id)}">${esc(assignmentSubmissionLabels.get(a.id) || 'Submission count unavailable')}</span>
                 </div>
                 <span class="status-pill ${pillClass}">${esc(dueInfo.label)}</span>
                 <div class="item-actions">
@@ -5454,6 +5541,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             syncTeacherBuilderModeUi();
             setMode(currentMode);
         }
+        if (nextTab === 'assignments') void refreshAssignmentSubmissionCounts();
         if (nextTab === 'analytics') {
             renderTeacherAnalytics();
             void loadTeacherAnalytics();

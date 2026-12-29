@@ -158,7 +158,7 @@ test('assignment filter clicks render matching cards and leave completed student
       toTs: v => Date.parse(v) || 0, esc: String, setMetric() {}, emptyStateHtml: (k,h,c) => h + c,
       latestStudentAssignments: rows, latestStudentSubmissions: {done: {correct: 0,total: 5}},
       currentMemberships: [{}], uid: 'test-user', AssignmentProgress: {read: () => null}, readAssignmentRetrySummary: () => null,
-      latestAssignments: rows, [role + 'AssignmentFilter']: 'all',
+      latestAssignments: rows, assignmentSubmissionLabels: new Map([['done', '1/3 submitted']]), [role + 'AssignmentFilter']: 'all',
     };
     const part = (a,b) => source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
     const code = student
@@ -180,10 +180,82 @@ test('assignment filter clicks render matching cards and leave completed student
       assert.doesNotMatch(list.innerHTML, /Completed task/);
       assert.match(mounted('student-assignments-completed').innerHTML, /Completed task/);
       assert.match(mounted('student-assignments-completed').innerHTML, /0\/5/);
-    } else assert.match(list.innerHTML, /Completed task/); // teacher filter describes deadlines, not missing submissions
+    } else {
+      assert.match(list.innerHTML, /Completed task/); // teacher filter describes deadlines, not missing submissions
+      assert.match(list.innerHTML, /1\/3 submitted/);
+      assert.match(list.innerHTML, /Submission count unavailable/);
+    }
     clickFilter(student ? 'urgent' : 'soon');
     assert.match(list.innerHTML, /Upcoming task/);
     assert.doesNotMatch(list.innerHTML, /Past task|Completed task/);
     if (student) assert.equal(todoSwitches, 2);
   }
+});
+
+test('assignment cards count verified current-roster submissions and suppress incomplete reads', () => {
+  const vm = require('node:vm');
+  const source = read('teacher.js');
+  const code = source.slice(source.indexOf('function summarizeAssignmentSubmissions'), source.indexOf('function updateAssignmentSubmissionLabels'));
+  const summarize = vm.runInNewContext(code + '\nsummarizeAssignmentSubmissions');
+  const assignments = [{id:'a',class_id:'c'}, {id:'b',class_id:'c'}, {id:'d',class_id:'other'}, {id:'e',class_id:'empty'}];
+  const roster = [
+    {class_id:'c',student_id:'zero'}, {class_id:'c',student_id:'late'}, {class_id:'c',student_id:'new'},
+    {class_id:'other',student_id:'other-student'}
+  ];
+  const subs = [
+    {assignment_id:'a',student_id:'zero',correct:0}, {assignment_id:'a',student_id:'late',submitted_at:'2026-12-29'},
+    {assignment_id:'a',student_id:'late'}, {assignment_id:'a',student_id:'former'}, {assignment_id:'a',student_id:'other-student'},
+    {assignment_id:'d',student_id:'other-student'}
+  ];
+  const exact = data => ({data,count:data.length});
+  const result = summarize(assignments, exact(roster), exact(subs));
+  assert.deepEqual(Array.from(result, entry => Array.from(entry)), [['a','2/3 submitted'],['b','0/3 submitted'],['d','1/1 submitted'],['e','No students enrolled']]);
+  assert.equal(summarize(assignments, {data:roster,count:99}, exact(subs)).size, 0);
+  assert.equal(summarize(assignments, exact(roster), {data:subs,count:null}).size, 0);
+  assert.equal(summarize(assignments, exact(roster), {data:subs,count:subs.length,error:{message:'failed'}}).size, 0);
+  assert.equal(summarize(assignments, exact(roster), {data:null,count:0}).size, 0);
+});
+
+test('submission-count refresh batches verified reads, preserves controls and discards stale results', async () => {
+  const vm = require('node:vm');
+  const source = read('teacher.js');
+  const code = source.slice(source.indexOf('function summarizeAssignmentSubmissions'), source.indexOf('async function loadAssignments'));
+  const rows = [{id:'a',class_id:'c'}, {id:'b',class_id:'c'}];
+  const nodes = rows.map(r => ({dataset:{assignmentSubmissionCount:r.id},textContent:''}));
+  const button = {disabled:false};
+  const queries = [];
+  const pending = [];
+  const context = {
+    latestAssignments:rows, assignmentListReady:true, submissionCountsVersion:0, assignmentSubmissionLabels:new Map(),
+    console:{warn(){}}, teacherDataAbortSignal:()=>undefined,
+    document:{getElementById: id => id === 'assignments-list' ? {querySelectorAll:()=>nodes} : button},
+    sb:{from(table) {
+      const q = {table};
+      const chain = {select(fields, options){q.fields=fields;q.options=options;return chain;},
+        in(field, ids){q.field=field;q.ids=Array.from(ids);return chain;},
+        eq(field,value){q.eq=[field,value];return chain;},
+        abortSignal(){queries.push(q);return new Promise(resolve=>pending.push(resolve));}};
+      return chain;
+    }}
+  };
+  vm.runInNewContext(code,context);
+  const first = context.refreshAssignmentSubmissionCounts();
+  assert.equal(nodes[0].textContent,'Checking submissions…');
+  assert.equal(button.disabled,true);
+  assert.deepEqual(queries.map(q=>[q.table,q.ids,q.eq]), [
+    ['class_students',['c'],undefined], ['assignment_submissions',['a','b'],['verified',true]]
+  ]);
+  const second = context.refreshAssignmentSubmissionCounts();
+  pending[2]({count:2,data:[{class_id:'c',student_id:'one'},{class_id:'c',student_id:'two'}]});
+  pending[3]({count:1,data:[{assignment_id:'a',student_id:'two'}]});
+  await second;
+  assert.deepEqual(nodes.map(el=>el.textContent),['1/2 submitted','0/2 submitted']);
+  assert.equal(button.disabled,false);
+  pending[0]({count:0,data:[]});pending[1]({count:0,data:[]});
+  await first;
+  assert.equal(nodes[0].textContent,'1/2 submitted');
+  const third=context.refreshAssignmentSubmissionCounts();
+  pending[4]({count:3,data:[]});pending[5]({count:0,data:[]});await third;
+  assert.deepEqual(nodes.map(el=>el.textContent),['Submission count unavailable','Submission count unavailable']);
+  assert.equal(button.disabled,false);
 });
