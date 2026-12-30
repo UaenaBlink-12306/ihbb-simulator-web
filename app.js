@@ -3267,6 +3267,9 @@ async function performCoachChatAction(action = {}) {
   const focus = resolveCoachChatActionFocus(action);
   switch (actionId) {
     case 'practice_due_now':
+      closeCoachChat({ manual: false });
+      practiceDueNow();
+      return;
     case 'review_last_misses':
       closeCoachChat({ manual: false });
       reviewMissedNow();
@@ -3639,10 +3642,10 @@ async function applyPendingCoachChatAction() {
     renderWrongBank();
     drawCharts();
     await refreshCoachNotebook(false);
-    if (wrongRecords().length) {
-      reviewMissedNow();
+    if (mode === 'practice_due_now') {
+      practiceDueNow();
     } else {
-      toast('Mistake Notebook empty');
+      reviewMissedNow();
     }
     return true;
   }
@@ -3863,7 +3866,7 @@ function resumeAssignment(saved) {
   App.sessionBuzzTimes = saved.buzzTimes || []; App.correct = saved.results.filter(Boolean).length;
   App.i = saved.results.length; App.sessionId = saved.sessionId;
   App.startTs = performance.now() - (saved.elapsed || 0); App.submitBusy = false;
-  App.sessionOverrideItems = null; AssignmentSessionActive = true;
+  App.sessionOverrideItems = null; App.sessionDueNotebook = false; AssignmentSessionActive = true;
   navSet('nav-practice'); SHOW('view-practice'); updateHeader();
   if (App.i >= App.order.length) { finishSession(); return; }
   if (saved.typing) {
@@ -4255,10 +4258,13 @@ function buildMistakeNotebookItems() {
     .map(([id, rec]) => {
       const base = itemById.get(id) || null;
       const dueAt = Number(rec?.dueAt || 0);
+      const question = String(base?.question || rec?.q || '').trim();
+      const answer = String(base?.answer || rec?.answer || '').trim();
       return {
         id,
-        question: String(base?.question || rec?.q || '').trim() || '(Question audio only)',
-        answer: String(base?.answer || rec?.answer || '').trim() || '(answer)',
+        question: question || '(Question audio only)',
+        answer: answer || '(answer)',
+        srsAvailable: Boolean(question && question !== '(Question audio only)' && answer && answer !== '(answer)'),
         aliases: (Array.isArray(base?.aliases) && base.aliases.length)
           ? base.aliases
           : (Array.isArray(rec?.aliases) ? rec.aliases : []),
@@ -5463,10 +5469,12 @@ function srsMark(itemId, isRight) {
 function srsDueList() { const s = getSRS(); const now = Date.now(); return Object.entries(s).filter(([_, rec]) => (rec.dueAt || 0) <= now).map(([id]) => id); }
 
 /********************* Session Flow *********************/
-function startSession({ reviewItems = null, historyReplay = null, rememberSetup = false } = {}) {
+function startSession({ reviewItems = null, historyReplay = null, dueNotebookItems = null, rememberSetup = false } = {}) {
   const orderedItems = historyReplay?.items || reviewItems;
   const fromReview = Array.isArray(orderedItems) && orderedItems.length > 0;
-  if (fromReview && (ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive)) return;
+  const fromDue = Array.isArray(dueNotebookItems);
+  if ((fromReview || fromDue) && (ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive)) return;
+  if (fromDue && !dueNotebookItems.length) return;
   if (ActiveAssignmentLaunch) {
     const saved = AssignmentProgress.read(StorageScopeUserId, ASSIGNMENT_ID, ActiveAssignmentLaunch.retryMode);
     if (AssignmentProgress.matches(saved, ActiveAssignmentLaunch.items)) { resumeAssignment(saved); return; }
@@ -5474,10 +5482,10 @@ function startSession({ reviewItems = null, historyReplay = null, rememberSetup 
   }
   AssignmentSessionActive = !!ActiveAssignmentLaunch;
   const set = getActiveSet();
-  const practicingWrongBank = isWrongBankPracticeEnabled();
+  const practicingWrongBank = fromDue || isWrongBankPracticeEnabled();
   const hasSessionOverride = Array.isArray(App.sessionOverrideItems) && App.sessionOverrideItems.length > 0;
   if (!set && !practicingWrongBank && !hasSessionOverride && !fromReview) { toast('No active set'); return; }
-  if (practicingWrongBank && !hasSessionOverride && !fromReview && !wrongRecords().length) {
+  if (practicingWrongBank && !hasSessionOverride && !fromReview && !fromDue && !wrongRecords().length) {
     alert('Your mistake notebook is empty.');
     toast('Mistake Notebook empty');
     return;
@@ -5486,8 +5494,10 @@ function startSession({ reviewItems = null, historyReplay = null, rememberSetup 
   App.sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   App.sessionSetId = fromReview ? (historyReplay?.setId || '')
     : !AssignmentSessionActive && !practicingWrongBank ? String(set?.savedSetId || '') : '';
-  App.sessionSetTitle = fromReview ? (historyReplay ? (historyReplay.setTitle || 'History replay') : 'Session misses') : String(set?.name || '');
+  App.sessionSetTitle = fromDue ? 'Mistake Notebook — due review'
+    : fromReview ? (historyReplay ? (historyReplay.setTitle || 'History replay') : 'Session misses') : String(set?.name || '');
   App.sessionReviewRetry = fromReview;
+  App.sessionDueNotebook = fromDue;
   App.submitBusy = false;
   clearCoachCard();
   const ans = $('answer'); if (ans) ans.textContent = '';
@@ -5499,7 +5509,10 @@ function startSession({ reviewItems = null, historyReplay = null, rememberSetup 
   syncStudyLaterButton();
   if (App._cdIv) { clearInterval(App._cdIv); App._cdIv = null; }
 
-  if (fromReview) {
+  if (fromDue) {
+    App.pool = dueNotebookItems.slice();
+    App.order = App.pool.map((_, index) => index);
+  } else if (fromReview) {
     App.pool = orderedItems.slice();
     App.order = App.pool.map((_, index) => index);
   } else if (practicingWrongBank && !hasSessionOverride) {
@@ -5519,7 +5532,7 @@ function startSession({ reviewItems = null, historyReplay = null, rememberSetup 
     buildPool(); if (!App.pool.length) { toast('No items in pool with current filters'); return; }
     App.order = sampleIndices(App.pool.length, App.size);
   }
-  App.sessionBowlTopic = fromReview ? null : hasSessionOverride ? (App.sessionOverrideBowlTopic || null) : getSelectedBowlTopic();
+  App.sessionBowlTopic = (fromReview || fromDue) ? null : hasSessionOverride ? (App.sessionOverrideBowlTopic || null) : getSelectedBowlTopic();
   App.sessionOverrideBowlTopic = null;
   if (App.sessionBowlTopic) App.order = App.pool.map((_, index) => index);
   renderPracticeBowlTopic();
@@ -5628,7 +5641,10 @@ function markWrong() {
 function finishMark(isRight) {
   saveAssignmentProgress();
   unlockPracticeAfterGrade();
-  if (!App.sessionReviewRetry && isWrongBankPracticeEnabled()) srsMark(App.curItem.id, isRight);
+  if (App.sessionDueNotebook) {
+    // Incorrect answers already reset the card in srsAddWrong; count that lapse once.
+    if (isRight) srsMark(App.curItem.id, true);
+  } else if (!App.sessionReviewRetry && isWrongBankPracticeEnabled()) srsMark(App.curItem.id, isRight);
   if (Settings.autoAdvance) {
     setPracticeButtons({ buzz: false, next: false, right: false, wrong: false, replay: true, alias: true, flag: true });
     const delay = clamp(parseInt(($('autoAdvanceDelay') && $('autoAdvanceDelay').value) || '1', 10), 0, 5);
@@ -6389,6 +6405,34 @@ function renderWrongBank() {
   renderCoachChatChrome();
 }
 
+function practiceDueNow() {
+  const explain = message => {
+    const status = $('due-practice-status');
+    if (status) status.textContent = message;
+    toast(message);
+  };
+  if (ASSIGNMENT_ID || ActiveAssignmentLaunch || AssignmentSessionActive) {
+    explain('Open Practice Hub outside the assignment to review due cards.');
+    return;
+  }
+  const notebook = buildMistakeNotebookItems();
+  const due = notebook.filter(item => item.srsDue);
+  const available = due.filter(item => item.srsAvailable);
+  const unavailable = due.length - available.length;
+  if (!due.length) {
+    explain(notebook.length ? 'No questions due now. Your next review is scheduled for later.' : 'Mistake Notebook empty. Miss a question to start spaced repetition.');
+    return;
+  }
+  if (!available.length) {
+    explain('Due questions are unavailable. Refresh the notebook or question bank and try again.');
+    return;
+  }
+  const status = $('due-practice-status');
+  if (status) status.textContent = '';
+  startSession({ dueNotebookItems: available });
+  if (unavailable) explain(`Starting ${available.length} due questions; skipped ${unavailable} without a saved clue or answer.`);
+}
+
 function reviewMissedNow() {
   const recs = wrongRecords().sort((a, b) => (a.rec.dueAt || 0) - (b.rec.dueAt || 0));
   if (!recs.length) { toast('Mistake Notebook empty'); return; }
@@ -6723,7 +6767,7 @@ $('btn-clear-wrong')?.addEventListener('click', () => {
   toast('Mistake Notebook cleared');
 });
 $('btn-review-misses')?.addEventListener('click', retrySessionReviewMisses);
-$('btn-practice-due')?.addEventListener('click', reviewMissedNow);
+$('btn-practice-due')?.addEventListener('click', practiceDueNow);
 $('wrong-refresh')?.addEventListener('click', async () => {
   await initWrongBankSync();
   renderWrongBank();

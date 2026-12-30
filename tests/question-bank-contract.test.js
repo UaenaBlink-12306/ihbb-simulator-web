@@ -376,3 +376,94 @@ test('mistake notebook search matches saved clue, canonical answer and all alias
   assert.match(table.children[0].children[0].textContent, /Mistake Notebook is empty/);
   assert.equal(mobile[2], 'Mistake Notebook is empty');
 });
+
+test('due review launches only available due cards in due order and preserves Setup choices', () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const part = (a,b) => source.slice(source.indexOf(a), source.indexOf(b,source.indexOf(a)));
+  const now = Date.now();
+  let records = {
+    future: { q:'Future question', answer:'Future', dueAt:now+86400000, box:2 },
+    recent: { q:'Due second', answer:'Second', dueAt:now-5000, box:2 },
+    missing: { dueAt:now-8000, box:1 },
+    oldest: { dueAt:now-9000, box:1 },
+    placeholder: { q:'(Question audio only)', answer:'(answer)', dueAt:now-10000, box:1 }
+  };
+  const messages = [];
+  let launches = 0;
+  let marks = 0;
+  const noop = () => {};
+  const status = {textContent:''};
+  const bank = { id:'set1', name:'Original set', savedSetId:'saved', items:[{id:'oldest',question:'From another set',answer:'Oldest',aliases:['Old'],meta:{category:'Asia'}}] };
+  const context = {
+    App:{size:1,mode:'random',filters:{cat:'Europe',bowlTopic:'unrelated'},sessionOverrideItems:[{id:'stale'}],sessionOverrideBowlTopic:{title:'Stale'}},
+    Library:{activeSetId:'set1',sets:[bank]}, ASSIGNMENT_ID:'', ActiveAssignmentLaunch:null, AssignmentSessionActive:false, BROWSED_SET_ID:'',
+    Settings:{autoAdvance:false}, performance:{now:()=>0},
+    getSRS:()=>records, setSRS:value=>{records=value;marks++;}, getActiveSet:()=>bank, isWrongBankPracticeEnabled:()=>false,
+    wrongRecords:()=>Object.entries(records), toast:msg=>messages.push(msg), $:id=>id==='due-practice-status'?status:null,
+    clearCoachCard:noop, unlockPracticeAfterGrade:noop, syncStudyLaterButton:noop, clearInterval:noop,
+    buildFilteredPoolFromSet:()=>{throw Error('Due queue must not use Setup filters');},
+    buildPool:()=>{context.App.pool=[{id:'normal'}];}, sampleIndices:()=>[0], getSelectedBowlTopic:()=>null,
+    renderPracticeBowlTopic:noop, saveAssignmentProgress:noop, updateHeader:noop, navSet:noop, SHOW:noop, playFeedbackCue:noop,
+    schedulePracticeViewportFit:noop, nextQuestion:()=>launches++, setPracticeButtons:noop,
+    saveLastSetupDrill:()=>{throw Error('Due launch must not change saved setup');}
+  };
+  vm.runInNewContext(part('function libraryItemsById','function buildMistakeNotebookSet') +
+    part('const BOX_DELAY =','async function nextQuestion') +
+    part('function finishMark','function finishSession') +
+    part('function practiceDueNow','function reviewMissedNow'), context);
+  context.practiceDueNow();
+  assert.equal(launches,1);
+  assert.deepEqual(Array.from(context.App.pool,q=>q.id),['oldest','recent']);
+  assert.deepEqual(Array.from(context.App.order),[0,1]);
+  assert.equal(context.App.pool[0].question,'From another set');
+  assert.equal(context.App.sessionSetId,'');
+  assert.equal(context.App.sessionSetTitle,'Mistake Notebook — due review');
+  assert.equal(context.App.sessionBowlTopic,null);
+  assert.equal(context.App.sessionDueNotebook,true);
+  assert.equal(context.App.sessionReviewRetry,false);
+  assert.equal(context.App.sessionOverrideItems,null);
+  assert.equal(context.App.size,1);
+  assert.equal(context.App.filters.cat,'Europe');
+  assert.equal(context.Library.activeSetId,'set1');
+  assert.match(status.textContent,/skipped 2/);
+
+  // Correct due review schedules the next repetition even without changing Setup mode.
+  context.App.curItem=context.App.pool[0];
+  context.finishMark(true);
+  assert.equal(records.oldest.box,2);
+  assert.ok(records.oldest.dueAt>now);
+  assert.equal(marks,1);
+  // An incorrect due answer is recorded by srsAddWrong before finishMark.
+  context.App.curItem=context.App.pool[1]; context.finishMark(false);
+  assert.equal(marks,1,'do not double-count the lapse');
+  assert.equal(records.future.box,2);
+
+  context.ASSIGNMENT_ID='protected';
+  context.practiceDueNow();
+  assert.equal(launches,1);
+  assert.match(status.textContent,/outside the assignment/);
+  context.ASSIGNMENT_ID='';
+  records={future:records.future};
+  const priorSessionId=context.App.sessionId;
+  context.practiceDueNow();
+  assert.equal(launches,1);
+  assert.equal(context.App.sessionId,priorSessionId);
+  assert.match(status.textContent,/No questions due now/);
+  records={missing:{dueAt:now-1}};
+  context.practiceDueNow();
+  assert.equal(launches,1);
+  assert.match(status.textContent,/Due questions are unavailable/);
+  records={}; context.practiceDueNow();
+  assert.match(status.textContent,/Mistake Notebook empty/);
+
+  // Subsequent ordinary and history practice must not inherit due-session marking.
+  context.startSession();
+  assert.equal(context.App.sessionDueNotebook,false);
+  context.startSession({reviewItems:[{id:'oldest'}]});
+  assert.equal(context.App.sessionDueNotebook,false);
+  assert.equal(context.App.sessionReviewRetry,true);
+  assert.equal(launches,3);
+  assert.match(source,/\$\('btn-practice-due'\)\?\.addEventListener\('click', practiceDueNow\)/);
+  assert.match(source,/case 'practice_due_now':[\s\S]*?practiceDueNow\(\);[\s\S]*?case 'review_last_misses':[\s\S]*?reviewMissedNow\(\);/);
+});

@@ -495,15 +495,16 @@
             <div>
               <div class="eyebrow">Spaced repetition</div>
               <h2 class="card-title">Mistake Notebook</h2>
-              <p class="section-subtitle">Due items and tracked misses.</p>
+              <p class="section-subtitle">Practice due now reviews all available due questions, oldest first, regardless of Setup filters. Future cards stay scheduled.</p>
             </div>
           </div>
           <div class="inline-actions">
-            <div class="pill">Due today: <span id="due-today">0</span></div>
+            <div class="pill">Due now: <span id="due-today">0</span></div>
             <div class="pill">Total tracked: <span id="wrong-count">0</span></div>
             <button id="btn-practice-due" class="btn ghost">Practice due now</button>
             <a href="student.html?tab=coach" class="btn pri">Open Mistake Notebook</a>
           </div>
+          <p id="due-practice-status" class="muted" role="status"></p>
           <div class="inline-form review-toolbar">
             <input id="wrong-search" type="search" aria-label="Search mistake notebook by clue, answer or alias" placeholder="Search clue, answer or alias…" style="flex:1 1 auto;min-width:0">
             <button id="wrong-search-clear" class="btn ghost" type="button" disabled>Clear search</button>
