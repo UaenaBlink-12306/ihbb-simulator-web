@@ -212,6 +212,13 @@
                     <button id="refresh-assignment-submissions" class="btn ghost" type="button" disabled>Refresh counts</button>
                 </div>
                 <div id="teacher-assignment-overview" class="simple-helper-panel" aria-live="polite"></div>
+                <div>
+                    <div class="inline-form">
+                        <input id="teacher-assignment-search" type="search" aria-label="Search assignments by title or class" placeholder="Search assignment title or class…" disabled>
+                        <button id="teacher-assignment-search-clear" class="btn ghost" type="button" disabled>Clear search</button>
+                    </div>
+                    <p id="teacher-assignment-search-status" class="muted" role="status" style="margin: 6px 0 0;"></p>
+                </div>
                 <div class="simple-filter-panel" aria-label="Assignment filters">
                     <div>
                         <div class="empty-kicker">Show</div>
@@ -933,6 +940,21 @@
                     <div class="list-container">
                         <div class="whatsnew-groups">
                             <details class="whatsnew-group" open>
+                                <summary class="whatsnew-group-summary">
+                                    <span class="whatsnew-group-title">Version 5.17.4</span>
+                                    <span class="whatsnew-group-meta">December 31, 2026 • 1 update</span>
+                                </summary>
+                                <div class="whatsnew-group-list">
+                                    <div class="list-item">
+                                        <div>
+                                            <h3 style="margin:0 0 4px;">Find assignments by title or class</h3>
+                                            <div class="pill">December 31, 2026</div>
+                                            <p class="muted" style="margin: 8px 0 0;">Students and teachers can search assignment titles and class names, alongside their deadline filters. Students can find pending and completed work without changing scores, reminders, or assignment totals.</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </details>
+                            <details class="whatsnew-group">
                                 <summary class="whatsnew-group-summary">
                                     <span class="whatsnew-group-title">Version 5.17.3</span>
                                     <span class="whatsnew-group-meta">December 30, 2026 • 1 update</span>

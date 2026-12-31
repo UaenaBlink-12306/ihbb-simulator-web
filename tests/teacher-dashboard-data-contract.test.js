@@ -137,26 +137,28 @@ test('assignment filter clicks render matching cards and leave completed student
         classList: { add() {}, remove() {}, toggle() {} },
         setAttribute(name, value) { this[name] = value; }, removeAttribute() {},
         querySelectorAll: () => [],
-        addEventListener(name, cb) { this[name] = cb; }
+        addEventListener(name, cb) { this[name] = cb; }, focus() { this.focused = true; }
       });
       return elements.get(id);
     };
     const today = Date.now();
     const rows = [
-      { id: 'old', title: 'Past task', due_date: new Date(today - 86400000).toISOString() },
-      { id: 'soon', title: 'Upcoming task', due_date: new Date(today + 86400000).toISOString() },
-      { id: 'done', title: 'Completed task', due_date: new Date(today - 86400000).toISOString() },
+      { id: 'old', title: 'Past task', classes:{name:'History JV'}, due_date: new Date(today - 86400000).toISOString() },
+      { id: 'soon', title: 'Upcoming task', classes:{name:'History Varsity'}, due_date: new Date(today + 86400000).toISOString() },
+      { id: 'done', title: 'Completed task', classes:{name:'History JV'}, due_date: new Date(today - 86400000).toISOString() },
     ];
     let todoSwitches = 0;
+    const tabs = ['todo','completed'].map(sub=>({dataset:{sub},textContent:''}));
+    const metrics = {};
     const context = {
       document: {
         getElementById: mounted,
         querySelector: selector => selector.includes('data-sub="todo"') ? {click: () => todoSwitches++} : null,
-        querySelectorAll: () => [],
+        querySelectorAll: selector => selector === '.assign-sub-tab' ? tabs : [],
       },
       Date, Intl, DAY_MS: 86400000, ASSIGNMENT_REMINDER_WINDOW_DAYS: 3, ASSIGNMENT_REMINDER_WINDOW_MS: 3 * 86400000,
-      toTs: v => Date.parse(v) || 0, esc: String, setMetric() {}, emptyStateHtml: (k,h,c) => h + c,
-      latestStudentAssignments: rows, latestStudentSubmissions: {done: {correct: 0,total: 5}},
+      toTs: v => Date.parse(v) || 0, esc: String, setMetric(id,n) { metrics[id]=n; }, emptyStateHtml: (k,h,c) => h + c,
+      studentAssignmentListReady:true, assignmentListReady:true, latestStudentAssignments: rows, latestStudentSubmissions: {done: {correct: 0,total: 5}},
       currentMemberships: [{}], uid: 'test-user', AssignmentProgress: {read: () => null}, readAssignmentRetrySummary: () => null,
       latestAssignments: rows, assignmentSubmissionLabels: new Map([['done', '1/3 submitted']]), [role + 'AssignmentFilter']: 'all',
     };
@@ -164,10 +166,10 @@ test('assignment filter clicks render matching cards and leave completed student
     const code = student
       ? part('function getAssignmentDueDate','function assignmentResultStorageKey') +
         part('function renderAssignments(list = latestStudentAssignments','// ========== START ASSIGNMENT') +
-        part("document.getElementById('student-assignment-filters')?.addEventListener",'function handleStudentAssignmentListClick')
+        part("document.getElementById('student-assignment-search')?.addEventListener",'function handleStudentAssignmentListClick')
       : part('function teacherAssignmentDueInfo','function renderTeacherClassLaunchpad') +
         part('function renderAssignments(list = latestAssignments','window.viewScores') +
-        part("document.getElementById('teacher-assignment-filters')?.addEventListener", "document.getElementById('teacher-class-launchpad')?.addEventListener");
+        part("document.getElementById('teacher-assignment-search')?.addEventListener", '// Coursework must become usable');
     vm.runInNewContext(code, context);
     function clickFilter(key) {
       mounted(prefix).click({ target: {closest: () => ({dataset: {[role + 'AssignmentFilter']:key}})} });
@@ -189,6 +191,46 @@ test('assignment filter clicks render matching cards and leave completed student
     assert.match(list.innerHTML, /Upcoming task/);
     assert.doesNotMatch(list.innerHTML, /Past task|Completed task/);
     if (student) assert.equal(todoSwitches, 2);
+    const input=mounted(role+'-assignment-search');
+    const clear=mounted(role+'-assignment-search-clear');
+    const status=mounted(role+'-assignment-search-status');
+    // Search intersects the active deadline filter but not student completed status.
+    input.value='ＪＶ'; input.input();
+    assert.doesNotMatch(list.innerHTML,/Upcoming task/);
+    assert.match(list.innerHTML,/No matching/);
+    if (student) {
+      assert.match(mounted('student-assignments-completed').innerHTML,/Completed task/);
+      assert.deepEqual(tabs.map(t=>t.textContent),['To Do · 2','Completed · 1']);
+      assert.equal(metrics['student-hero-todo'],2);
+      assert.equal(metrics['student-hero-done'],1);
+      assert.equal(todoSwitches,2); // searching does not force To Do
+      assert.match(status.textContent,/To Do: 0 of 1.*Completed: 1 of 1/);
+    } else {
+      assert.equal(metrics['teacher-hero-assignments'],3);
+      assert.match(status.textContent,/Showing 0 of 1/);
+    }
+    assert.equal(clear.disabled,false);
+    clickFilter(student ? 'overdue' : 'past');
+    assert.match(list.innerHTML,/Past task/);
+    input.value='history past'; input.input();
+    assert.match(list.innerHTML,/Past task/);
+    if (student) assert.match(mounted('student-assignments-completed').innerHTML,/No matching completed assignments/);
+    else assert.doesNotMatch(list.innerHTML,/Completed task/);
+    clear.click();
+    assert.equal(input.value,'');
+    assert.equal(input.focused,true);
+    assert.equal(clear.disabled,true);
+    assert.equal(status.textContent,'');
+    assert.match(list.innerHTML,/Past task/);
+    assert.doesNotMatch(list.innerHTML,/Upcoming task/);
+    if (student) assert.match(mounted('student-assignments-completed').innerHTML,/Completed task/);
+    else assert.match(list.innerHTML,/1\/3 submitted/);
+    // Loading or failed lists cannot be replaced by a search over stale rows.
+    context[student?'studentAssignmentListReady':'assignmentListReady']=false;
+    const previous=list.innerHTML;
+    input.value='nomatch';input.input();
+    assert.equal(list.innerHTML,previous);
+
   }
 });
 

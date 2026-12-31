@@ -43,6 +43,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let latestStudentAssignments = [];
     let latestStudentSubmissions = {};
     let studentAssignmentFilter = 'all';
+    let studentAssignmentListReady = false;
     let analyticsCloudReady = true;
     let analyticsCloudWarned = false;
     let analyticsSnapshotCurrent = null;
@@ -3338,9 +3339,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     });
 
+    document.getElementById('student-assignment-search')?.addEventListener('input', () => {
+        if (studentAssignmentListReady) renderAssignments(latestStudentAssignments, latestStudentSubmissions, { persist: false });
+    });
+    document.getElementById('student-assignment-search-clear')?.addEventListener('click', () => {
+        const input = document.getElementById('student-assignment-search');
+        if (!input || !studentAssignmentListReady) return;
+        input.value = '';
+        renderAssignments(latestStudentAssignments, latestStudentSubmissions, { persist: false });
+        input.focus();
+    });
     document.getElementById('student-assignment-filters')?.addEventListener('click', (event) => {
         const button = event.target.closest('[data-student-assignment-filter]');
-        if (!button) return;
+        if (!button || !studentAssignmentListReady) return;
         studentAssignmentFilter = String(button.dataset.studentAssignmentFilter || 'all');
         document.querySelector('.assign-sub-tab[data-sub="todo"]:not(.active)')?.click();
         renderAssignments(latestStudentAssignments, latestStudentSubmissions, { persist: false });
@@ -3556,6 +3567,24 @@ document.addEventListener('DOMContentLoaded', async () => {
             button.setAttribute('aria-pressed', String(filter === studentAssignmentFilter));
             button.textContent = `${labels[filter] || 'All'} ${counts[filter] || 0}`;
         });
+    }
+
+    function assignmentSearchTerms() {
+        return String(document.getElementById('student-assignment-search')?.value || '').normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean);
+    }
+
+    function matchesAssignmentSearch(assignment, terms) {
+        const text = `${assignment.title || ''} ${assignment.classes?.name || ''}`.normalize('NFKC').toLowerCase();
+        return terms.every(term => text.includes(term));
+    }
+
+    function setAssignmentSearchReady(ready) {
+        const input = document.getElementById('student-assignment-search');
+        const clear = document.getElementById('student-assignment-search-clear');
+        const status = document.getElementById('student-assignment-search-status');
+        if (input) input.disabled = !ready;
+        if (clear) clear.disabled = !ready || !input?.value;
+        if (!ready && status) status.textContent = '';
     }
 
     function matchesStudentAssignmentFilter(assignment, nowDate = new Date()) {
@@ -3873,6 +3902,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function loadAssignments() {
+        studentAssignmentListReady = false;
+        setAssignmentSearchReady(false);
         try {
             const memberships = await fetchStudentMemberships({ includeClassDetails: false });
             if (memberships.length && !currentMemberships.length) currentMemberships = memberships;
@@ -3919,6 +3950,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             });
 
             await backfillAssignmentRemediationSummaries(assignmentsResult.data || [], subMap);
+            studentAssignmentListReady = true;
             renderAssignments(assignmentsResult.data || [], subMap);
         } catch (error) {
             console.warn('[Student Assignments] failed to load:', error);
@@ -3954,7 +3986,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         const todoList = safeList.filter(a => !safeSubMap[a.id]);
         const doneList = safeList.filter(a => safeSubMap[a.id]);
         const nowDate = new Date();
-        const visibleTodoList = todoList.filter(a => matchesStudentAssignmentFilter(a, nowDate));
+        const deadlineTodoList = todoList.filter(a => matchesStudentAssignmentFilter(a, nowDate));
+        const searchTerms = assignmentSearchTerms();
+        const visibleTodoList = deadlineTodoList.filter(a => matchesAssignmentSearch(a, searchTerms));
+        const visibleDoneList = doneList.filter(a => matchesAssignmentSearch(a, searchTerms));
+        setAssignmentSearchReady(studentAssignmentListReady);
+        const searchStatus = document.getElementById('student-assignment-search-status');
+        if (searchStatus) searchStatus.textContent = searchTerms.length
+            ? `To Do: ${visibleTodoList.length} of ${deadlineTodoList.length} in this deadline filter · Completed: ${visibleDoneList.length} of ${doneList.length}`
+            : '';
         setMetric('student-hero-todo', todoList.length);
         setMetric('student-hero-done', doneList.length);
         renderAssignmentReminders(todoList);
@@ -3989,6 +4029,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Render To Do
         if (!todoList.length) {
             todoEl.innerHTML = emptyStateHtml('To do', 'All caught up', 'You do not have any pending assignments right now.');
+        } else if (!visibleTodoList.length && deadlineTodoList.length && searchTerms.length) {
+            todoEl.innerHTML = emptyStateHtml('Search', 'No matching to-do assignments', 'Try a different title or class, or clear your search.');
         } else if (!visibleTodoList.length) {
             const [kicker, title, copy] = studentFilterEmptyCopy();
             todoEl.innerHTML = emptyStateHtml(kicker, title, copy);
@@ -4013,8 +4055,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Render Completed
         if (!doneList.length) {
             doneEl.innerHTML = emptyStateHtml('Completed', 'No completed assignments yet', 'Completed work and redo shortcuts will appear here.');
+        } else if (!visibleDoneList.length) {
+            doneEl.innerHTML = emptyStateHtml('Search', 'No matching completed assignments', 'Try a different title or class, or clear your search.');
         } else {
-            doneEl.innerHTML = doneList.map(a => {
+            doneEl.innerHTML = visibleDoneList.map(a => {
                 const due = a.due_date ? new Date(a.due_date).toLocaleDateString() : 'No deadline';
                 const cls = a.classes?.name || '';
                 const sub = safeSubMap[a.id];

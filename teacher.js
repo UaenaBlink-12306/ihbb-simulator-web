@@ -914,6 +914,24 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
+    function assignmentSearchTerms() {
+        return String(document.getElementById('teacher-assignment-search')?.value || '').normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean);
+    }
+
+    function matchesAssignmentSearch(assignment, terms) {
+        const text = `${assignment.title || ''} ${assignment.classes?.name || ''}`.normalize('NFKC').toLowerCase();
+        return terms.every(term => text.includes(term));
+    }
+
+    function setAssignmentSearchReady(ready) {
+        const input = document.getElementById('teacher-assignment-search');
+        const clear = document.getElementById('teacher-assignment-search-clear');
+        const status = document.getElementById('teacher-assignment-search-status');
+        if (input) input.disabled = !ready;
+        if (clear) clear.disabled = !ready || !input?.value;
+        if (!ready && status) status.textContent = '';
+    }
+
     function matchesTeacherAssignmentFilter(assignment, nowDate = new Date()) {
         const info = teacherAssignmentDueInfo(assignment, nowDate);
         if (teacherAssignmentFilter === 'past') return info.level === 'past';
@@ -2278,6 +2296,24 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    document.getElementById('refresh-assignment-submissions')?.addEventListener('click', () => void refreshAssignmentSubmissionCounts());
+    document.getElementById('teacher-assignment-search')?.addEventListener('input', () => {
+        if (assignmentListReady) renderAssignments(latestAssignments);
+    });
+    document.getElementById('teacher-assignment-search-clear')?.addEventListener('click', () => {
+        const input = document.getElementById('teacher-assignment-search');
+        if (!input || !assignmentListReady) return;
+        input.value = '';
+        renderAssignments(latestAssignments);
+        input.focus();
+    });
+    document.getElementById('teacher-assignment-filters')?.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-teacher-assignment-filter]');
+        if (!button || !assignmentListReady) return;
+        teacherAssignmentFilter = String(button.dataset.teacherAssignmentFilter || 'all');
+        renderAssignments(latestAssignments);
+    });
+
     // Coursework must become usable before the large built-in question bank finishes loading.
     // Otherwise classes, assignments, and the analytics class picker remain on their HTML placeholders.
     await Promise.allSettled([loadClasses(), loadAssignments()]);
@@ -2320,14 +2356,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Tab switching
     wireDashboardNavigation();
-
-    document.getElementById('refresh-assignment-submissions')?.addEventListener('click', () => void refreshAssignmentSubmissionCounts());
-    document.getElementById('teacher-assignment-filters')?.addEventListener('click', (event) => {
-        const button = event.target.closest('[data-teacher-assignment-filter]');
-        if (!button) return;
-        teacherAssignmentFilter = String(button.dataset.teacherAssignmentFilter || 'all');
-        renderAssignments(latestAssignments);
-    });
 
     document.getElementById('teacher-class-launchpad')?.addEventListener('click', (event) => {
         const button = event.target.closest('[data-teacher-launch-action]');
@@ -3195,6 +3223,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const version = ++assignmentListVersion;
         ++submissionCountsVersion;
         assignmentListReady = false;
+        setAssignmentSearchReady(false);
         assignmentSubmissionLabels = new Map();
         const refreshButton = document.getElementById('refresh-assignment-submissions');
         if (refreshButton) refreshButton.disabled = true;
@@ -3230,13 +3259,23 @@ document.addEventListener('DOMContentLoaded', async () => {
         const el = document.getElementById('assignments-list');
         const rows = Array.isArray(list) ? list : [];
         const nowDate = new Date();
-        const visibleRows = rows.filter((assignment) => matchesTeacherAssignmentFilter(assignment, nowDate));
+        const deadlineRows = rows.filter((assignment) => matchesTeacherAssignmentFilter(assignment, nowDate));
+        const searchTerms = assignmentSearchTerms();
+        const visibleRows = deadlineRows.filter(assignment => matchesAssignmentSearch(assignment, searchTerms));
+        setAssignmentSearchReady(assignmentListReady);
+        const searchStatus = document.getElementById('teacher-assignment-search-status');
+        if (searchStatus) searchStatus.textContent = searchTerms.length
+            ? `Showing ${visibleRows.length} of ${deadlineRows.length} in this deadline filter.` : '';
         setMetric('teacher-hero-assignments', rows.length);
         renderTeacherAssignmentOverview(rows, nowDate);
         syncTeacherAssignmentFilterChips(rows, nowDate);
         if (!rows.length) {
             const [kicker, title, copy] = teacherAssignmentFilterEmptyCopy();
             el.innerHTML = emptyStateHtml(kicker, title, copy);
+            return;
+        }
+        if (!visibleRows.length && deadlineRows.length && searchTerms.length) {
+            el.innerHTML = emptyStateHtml('Search', 'No matching assignments', 'Try a different title or class, or clear your search.');
             return;
         }
         if (!visibleRows.length) {
