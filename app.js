@@ -6845,7 +6845,45 @@ document.addEventListener('click', (e) => {
 const LIBRARY_PAGE_SIZE = 100;
 const LIBRARY_BOWL_PAGE_SIZE = 12;
 let LibraryPage = 1;
+let LibraryPageCount = 1;
 function resetLibraryPage() { LibraryPage = 1; }
+
+function syncLibraryPagination(pageCount, matchCount) {
+  LibraryPageCount = pageCount;
+  const pageLabel = `Page ${LibraryPage.toLocaleString()} of ${pageCount.toLocaleString()}`;
+  for (const id of ['lib-page-status', 'lib-top-page-status']) {
+    const status = $(id);
+    if (status) status.textContent = pageLabel;
+  }
+  for (const id of ['lib-page-prev', 'lib-top-prev']) {
+    const button = $(id);
+    if (button) button.disabled = LibraryPage <= 1;
+  }
+  for (const id of ['lib-page-next', 'lib-top-next']) {
+    const button = $(id);
+    if (button) button.disabled = LibraryPage >= pageCount;
+  }
+  const top = $('lib-top-pagination');
+  if (top) top.hidden = !matchCount || pageCount <= 1;
+  const input = $('lib-page-jump');
+  if (input) {
+    input.max = String(pageCount);
+    input.value = String(LibraryPage);
+    input.removeAttribute('aria-invalid');
+  }
+  const error = $('lib-page-jump-error');
+  if (error) error.textContent = '';
+}
+
+function goToLibraryPage(page, { bottom = false } = {}) {
+  if (!Number.isSafeInteger(page) || page < 1 || page > LibraryPageCount) return false;
+  LibraryPage = page;
+  renderLibraryTable();
+  if (bottom) $('lib-pagination')?.scrollIntoView({ block: 'nearest' });
+  return true;
+}
+
+
 $('lib-set-sel')?.addEventListener('change', (e) => { Library.activeSetId = e.target.value || null; resetLibraryPage(); saveLibrarySafe('remember question set selection'); renderLibrarySelectors(); renderLibraryTable(); });
 $('lib-search')?.addEventListener('input', () => { resetLibraryPage(); renderLibraryTable(); });
 function syncLibraryBowlControls() {
@@ -6922,9 +6960,7 @@ function renderLibraryBowlSets() {
   if (!matches.length) list.innerHTML = '<div class="list-empty"><p>No third-quarter sets match.</p><p class="muted">Try another topic or packet name, or clear the filters.</p></div>';
   const end = Math.min(start + LIBRARY_BOWL_PAGE_SIZE, matches.length);
   if ($('lib-pagination-summary')) $('lib-pagination-summary').textContent = `Showing ${matches.length ? start + 1 : 0}–${end} of ${matches.length.toLocaleString()} third-quarter sets`;
-  if ($('lib-page-status')) $('lib-page-status').textContent = `Page ${LibraryPage} of ${pageCount}`;
-  if ($('lib-page-prev')) $('lib-page-prev').disabled = LibraryPage <= 1;
-  if ($('lib-page-next')) $('lib-page-next').disabled = LibraryPage >= pageCount;
+  syncLibraryPagination(pageCount, matches.length);
 }
 function practiceLibraryBowlSet(groupId) {
   const set = getActiveSet();
@@ -6977,16 +7013,28 @@ $('lib-clear-filters')?.addEventListener('click', () => {
   renderLibraryTable();
 });
 $('lib-filter-era')?.addEventListener('change', () => { resetLibraryPage(); renderLibraryTable(); });
-$('lib-page-prev')?.addEventListener('click', () => {
-  if (LibraryPage <= 1) return;
-  LibraryPage -= 1;
-  renderLibraryTable();
-  $('lib-pagination')?.scrollIntoView({ block: 'nearest' });
+$('lib-page-prev')?.addEventListener('click', () => goToLibraryPage(LibraryPage - 1, { bottom: true }));
+$('lib-page-next')?.addEventListener('click', () => goToLibraryPage(LibraryPage + 1, { bottom: true }));
+for (const [id, step] of [['lib-top-prev', -1], ['lib-top-next', 1]]) {
+  $(id)?.addEventListener('click', () => {
+    if (goToLibraryPage(LibraryPage + step) && $(id)?.disabled) $('lib-page-jump')?.focus();
+  });
+}
+$('lib-page-jump-form')?.addEventListener('submit', event => {
+  event.preventDefault();
+  const input = $('lib-page-jump');
+  if (!input) return;
+  const page = input.value.trim() ? Number(input.value) : NaN;
+  if (goToLibraryPage(page)) return;
+  input.setAttribute('aria-invalid', 'true');
+  const error = $('lib-page-jump-error');
+  if (error) error.textContent = `Enter a whole page number from 1 to ${LibraryPageCount}.`;
+  input.focus();
 });
-$('lib-page-next')?.addEventListener('click', () => {
-  LibraryPage += 1;
-  renderLibraryTable();
-  $('lib-pagination')?.scrollIntoView({ block: 'nearest' });
+$('lib-page-jump')?.addEventListener('input', () => {
+  $('lib-page-jump')?.removeAttribute('aria-invalid');
+  const error = $('lib-page-jump-error');
+  if (error) error.textContent = '';
 });
 
 // Launch from exactly the same unpaginated matches the Library displays.
@@ -7334,9 +7382,7 @@ function renderLibraryTable() {
   const visibleEnd = Math.min(pageStart + pageEntries.length, matchingEntries.length);
   const summary = $('lib-pagination-summary');
   if (summary) summary.textContent = `Showing ${visibleStart.toLocaleString()}–${visibleEnd.toLocaleString()} of ${matchingEntries.length.toLocaleString()} matching questions`;
-  const status = $('lib-page-status'); if (status) status.textContent = `Page ${LibraryPage.toLocaleString()} of ${pageCount.toLocaleString()}`;
-  const prev = $('lib-page-prev'); if (prev) prev.disabled = LibraryPage <= 1;
-  const next = $('lib-page-next'); if (next) next.disabled = LibraryPage >= pageCount;
+  syncLibraryPagination(pageCount, matchingEntries.length);
   if (hasMatches) renderMobileRecordList('lib-mobile-list', mobileCards);
   else if ($('lib-mobile-list')) $('lib-mobile-list').replaceChildren();
 }

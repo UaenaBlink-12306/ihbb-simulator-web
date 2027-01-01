@@ -603,6 +603,21 @@
             <p id="lib-results-description" class="section-subtitle">Current filtered results.</p>
           </div>
         </div>
+        <div id="lib-top-pagination" hidden style="margin: 12px 0 16px;">
+          <div class="inline-actions" style="justify-content:space-between;" aria-label="Question Library page controls">
+            <div class="inline-actions">
+              <button id="lib-top-prev" class="btn ghost" type="button">Previous page</button>
+              <span id="lib-top-page-status" class="pill" role="status"></span>
+              <button id="lib-top-next" class="btn ghost" type="button">Next page</button>
+            </div>
+            <form id="lib-page-jump-form" class="inline-actions" novalidate>
+              <label for="lib-page-jump" class="muted">Go to page</label>
+              <input id="lib-page-jump" type="number" min="1" max="1" step="1" inputmode="numeric" aria-describedby="lib-page-jump-error" style="width:100px; max-width:100%;">
+              <button class="btn pri" type="submit">Go</button>
+            </form>
+          </div>
+          <p id="lib-page-jump-error" class="muted" role="status" style="margin: 6px 0 0;"></p>
+        </div>
         <div id="lib-bowl-sets" class="library-bowl-set-list" hidden></div>
         <div id="lib-question-results">
         <label class="pill library-reference-toggle" for="lib-answer-reference">

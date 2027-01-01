@@ -467,3 +467,84 @@ test('due review launches only available due cards in due order and preserves Se
   assert.match(source,/\$\('btn-practice-due'\)\?\.addEventListener\('click', practiceDueNow\)/);
   assert.match(source,/case 'practice_due_now':[\s\S]*?practiceDueNow\(\);[\s\S]*?case 'review_last_misses':[\s\S]*?reviewMissedNow\(\);/);
 });
+
+test('Library page jump navigates filtered questions and third-quarter sets without changing filters', () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const part=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
+  class Element {
+    constructor(){this.value='';this.checked=false;this.dataset={};this.children=[];this.attrs={};this.textContent='';}
+    set innerHTML(value){this.html=value;this.children=[];}
+    get innerHTML(){return this.html||'';}
+    appendChild(el){this.children.push(el);}
+    replaceChildren(){this.children=[];}
+    querySelectorAll(){return [];}
+    setAttribute(key,value){this.attrs[key]=value;}
+    removeAttribute(key){delete this.attrs[key];}
+    addEventListener(key,fn){this[key]=fn;}
+    scrollIntoView(){this.scrolled=true;}
+    focus(){this.focused=true;}
+  }
+  const ids = new Map();
+  const $=id=>{if(!ids.has(id))ids.set(id,new Element());return ids.get(id);};
+  const tbody=new Element();
+  const items=Array.from({length:265},(_,i)=>({id:'q'+i,question:'Clue '+i,answer:'Answer '+i,aliases:[],
+    meta:{category:i<250?'Asia':'Europe',era:'01',source:'fixture'}}));
+  const groups=Array.from({length:25},(_,i)=>({id:'g'+i,topic:'Topic '+String(i).padStart(2,'0'),prompt:'',packet:'Fixture',questionIds:['q'+i]}));
+  const set={id:'fixture',items,bowlThirdQuarterGroups:groups};
+  let mobile=[];
+  const context={$,IHBBBowlTopics:require('../bowl-topics.js'),getActiveSet:()=>set,STUDY_LATER_SET_ID:'later',
+    document:{createElement:()=>new Element(),querySelector:()=>tbody,addEventListener(){}},
+    escHtml:String,getEraName:v=>v,isQuestionInStudyLaterSet:()=>false,groupReaderLabel:()=> 'Read this set',
+    mobileRecordCard:v=>v,renderMobileRecordList:(id,cards)=>{mobile=cards;}};
+  vm.runInNewContext(part('const LIBRARY_PAGE_SIZE =','// Launch from exactly the same') +
+    part('function renderLibraryTable()','// Help overlay'),context);
+  const submit=()=> $('lib-page-jump-form').submit({preventDefault(){}});
+  $('lib-filter-cat').value='Asia';
+  context.renderLibraryTable();
+  assert.equal($('lib-top-pagination').hidden,false);
+  assert.equal($('lib-page-jump').max,'3');
+  assert.equal($('lib-top-prev').disabled,true);
+  $('lib-page-jump').value='3';submit();
+  assert.equal($('lib-page-status').textContent,'Page 3 of 3');
+  assert.equal($('lib-top-page-status').textContent,'Page 3 of 3');
+  assert.equal(tbody.children.length,50);
+  assert.match(tbody.children[0].innerHTML,/Clue 200/);
+  assert.equal(mobile[0].title,'Clue 200');
+  assert.equal($('lib-filter-cat').value,'Asia');
+  assert.equal($('lib-top-next').disabled,true);
+  for(const invalid of ['','0','4','2.5','Infinity']){
+    $('lib-page-jump').value=invalid;submit();
+    assert.equal($('lib-page-status').textContent,'Page 3 of 3');
+    assert.equal($('lib-page-jump').attrs['aria-invalid'],'true');
+    assert.match($('lib-page-jump-error').textContent,/whole page number from 1 to 3/);
+  }
+  $('lib-top-prev').click();
+  assert.equal($('lib-page-jump-error').textContent,'');
+  assert.equal($('lib-page-jump').value,'2');
+  $('lib-page-prev').click();
+  assert.equal($('lib-top-page-status').textContent,'Page 1 of 3');
+  assert.equal($('lib-pagination').scrolled,true);
+  $('lib-search').value='Clue 1';$('lib-search').input();
+  assert.equal($('lib-page-jump').value,'1');
+  assert.equal($('lib-page-jump').max,'2');
+  $('lib-search').value='no matching clue';$('lib-search').input();
+  assert.equal($('lib-top-pagination').hidden,true);
+  assert.equal($('lib-pagination').hidden,true);
+  $('lib-search').value='';
+  $('lib-third-quarter-only').checked=true;$('lib-third-quarter-only').change();
+  assert.equal($('lib-top-pagination').hidden,false);
+  assert.equal($('lib-page-jump').max,'3');
+  $('lib-page-jump').value='3';submit();
+  assert.match($('lib-bowl-sets').innerHTML,/Topic 24/);
+  assert.doesNotMatch($('lib-bowl-sets').innerHTML,/Topic 00/);
+  assert.equal($('lib-top-page-status').textContent,'Page 3 of 3');
+  assert.equal($('lib-filter-cat').value,'Asia');
+  assert.equal($('lib-third-quarter-only').checked,true);
+  $('lib-bowl-topic').value='g0';$('lib-bowl-topic').change();
+  assert.equal($('lib-top-pagination').hidden,true);
+  assert.equal($('lib-page-jump').value,'1');
+  assert.match(html, /<form id="lib-page-jump-form"[^>]*novalidate/);
+  assert.match(html, /<label for="lib-page-jump"/);
+});
